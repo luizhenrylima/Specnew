@@ -52,7 +52,7 @@ const MATERIAIS = [
   [/couri/, "courissimo"],
   [/tecido/, "tecido"],
   [/laca|pint|laque|textura/, "laca"],
-  [/carvalho|nogueira|lamina|madeira|jequitiba|tingi/, "lamina"],
+  [/carvalho|nogueira|freijo|lamina|madeira|jequitiba|tingi/, "lamina"],
 ];
 const familiasDe = (s) => {
   const out = new Set(), fixos = new Set();

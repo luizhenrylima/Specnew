@@ -9,7 +9,18 @@ const [pasta] = process.argv.slice(2);
 const abas = JSON.parse(fs.readFileSync(path.join(pasta, "tabela.json"), "utf8"));
 const txt = (v) => (v == null ? "" : String(v).replace(/\s+/g, " ").trim());
 const numero = (v) => /^-?\d+([.,]\d+)?$/.test(txt(v));
-const ref = (v) => (numero(v) ? String(Math.round(Number(String(v).replace(",", ".")))) : /\d/.test(txt(v)) ? txt(v) : null);
+// só código numérico vale como referência ("17123 - Tela Fina" -> "17123"); títulos e textos na coluna Ref não são referência
+const ref = (v) => (numero(v) ? String(Math.round(Number(String(v).replace(",", ".")))) : txt(v).match(/^(\d{4,6})\b(?!\s*(mm|x))/i)?.[1] ?? null);
+// a tabela só é usada para informação técnica: tira valores, percentuais e acréscimos e mantém a opção ("sob consulta")
+const semComercial = (s) => s
+  .replace(/[.,]?\s*mesas que tiverem porcelana,? acrescer o valor da porcelana[^.]*\.?/gi, "")
+  .replace(/^pre[cç]o\s+(?=com\b|cartela\b)/i, "")
+  .replace(/,?\s*(acresce[r]?|acrese|acr[eé]scimo de)\s+(de\s+)?(R\s?\$\s*[\d.,]*\d|\d+([.,]\d+)?\s*%)/gi, " (sob consulta)")
+  .replace(/consulta(r|dor) valor (com a?|na)\s*f[aá]brica/gi, "consultar a fábrica")
+  .replace(/^valor\s*-?\s*(?=(sem|com) vidro)/i, "")
+  .replace(/^valor n[aã]o difere.*$/i, "")
+  .replace(/^[:\s]+/, "")
+  .replace(/\s+/g, " ").trim();
 
 // "2700x600x770", "1800 x 450 x 770h", "ø1200x760", "Ø 700 x 25" -> { rotulo (cm), l, p, a (mm) }
 function medida(v, espelho = false) {
@@ -38,18 +49,18 @@ const OPCAO = [
   [/pre[cç]o cartela tecido/i, "Tecido da cartela Essenza"],
   [/pre[cç]o cartela couri/i, "Couríssimo da cartela Essenza"],
 ];
-const IGNORAR = /^(acabamento|valor|valores da planilha|configura.*|multiplicador|percentual.*|hist[oó]rico.*|data|%|ref\.?|modelo|modeo|descri[cç][aã]o|dimens[aã]o|medida da base|acabamento da base)$/i;
+const IGNORAR = /^(acabamento|valor|pre[cç]os?|valores da planilha|configura.*|multiplicador|percentual.*|hist[oó]rico.*|data|%|ref\.?|modelo|modeo|descri[cç][aã]o|dimens[aã]o|medida da base|acabamento da base)$/i;
 const opcao = (s) => {
   for (const [re, t] of OPCAO) if (re.test(s)) return t;
   return s;
 };
 // conserta colagens e erros de digitação comuns na tabela ("Carvalhosem Vidro", "Noqueira")
-const limparTexto = (s) => s.replace(/([a-zà-ú])(sem|com) (vidro)/gi, "$1 $2 $3").replace(/Noqueira/g, "Nogueira").replace(/\s+/g, " ").trim();
+const limparTexto = (s) => semComercial(s).replace(/([a-zà-ú])(sem|com) (vidro)/gi, "$1 $2 $3").replace(/Noqueira/g, "Nogueira").replace(/\s+/g, " ").trim();
 
 const produtos = new Map();
 const pegar = (nome, aba) => {
   const k = nome.toLowerCase();
-  if (!produtos.has(k)) produtos.set(k, { nome, aba, referencias: new Set(), medidas: new Map(), revestimentos: new Set(), opcoes: new Set(), observacoes: new Set() });
+  if (!produtos.has(k)) produtos.set(k, { nome, aba, referencias: new Set(), medidas: new Map(), revestimentos: new Set(), opcoes: new Set(), observacoes: new Set(), pedras: new Map() });
   return produtos.get(k);
 };
 
@@ -71,11 +82,35 @@ for (const [aba, linhas] of Object.entries(abas)) {
   // opções da mesa de jantar ficam no próprio cabeçalho (colunas depois do acabamento)
   const opcoesCab = ehMesaJantar ? cab.slice(cAcab + 1, cAcab + 4).filter((c) => c && !numero(c) && !IGNORAR.test(c)).map(opcao) : [];
 
-  let atual = null;
+  let atual = null, secaoPedra = null;
   for (const r of linhas.slice(iCab + 1)) {
     const nome = ehMesaJantar ? nomeMesa : txt(r[cNome]);
     if (!nome) continue;
     atual = pegar(nome, aba);
+    // abas de mesa de jantar: linhas mescladas (sem medida) com as pedras do tampo ou observações da fábrica
+    if (ehMesaJantar) {
+      const t0 = txt(r[cMed]);
+      const pedra = t0.match(/^pedras? sinterizadas?\s*-?\s*(.*?):?$/i);
+      if (pedra) {
+        secaoPedra = pedra[1].replace(/\s*-\s*/g, " · ").replace(/(\d)mm/g, "$1 mm").trim();
+        if (!atual.pedras.has(secaoPedra)) atual.pedras.set(secaoPedra, new Set());
+        continue;
+      }
+      if (secaoPedra != null) {
+        const celulas = r.map(txt).filter(Boolean);
+        if (!medida(t0) && !IGNORAR.test(t0) && !/^(dimens|obs)/i.test(t0) && celulas.length && !celulas.some((c) => /^ref\.?$/i.test(c))) {
+          celulas.filter((c) => !numero(c) && c !== "-").forEach((c) => atual.pedras.get(secaoPedra).add(limparTexto(c)));
+          continue;
+        }
+        secaoPedra = null;
+      }
+      // linha mesclada com observação ("Tampo Orgânico - Obs: Medida especial ...")
+      if (t0 && cRef >= 0 && t0 === txt(r[cRef]) && !ref(r[cRef]) && !IGNORAR.test(t0) && !/^ref\.?$/i.test(t0)) {
+        const o = limparTexto(t0.replace(/^obs\.?:?\s*/i, ""));
+        if (o && !/^mesa\b/i.test(o)) atual.observacoes.add(o);
+        continue;
+      }
+    }
     opcoesCab.forEach((o) => atual.opcoes.add(limparTexto(o)));
     if (cRef >= 0 && r[cRef] != null && ref(r[cRef])) atual.referencias.add(ref(r[cRef]));
     const m = cMed >= 0 ? medida(r[cMed], /espelho/i.test(aba)) : null;
@@ -103,7 +138,10 @@ for (const [aba, linhas] of Object.entries(abas)) {
 
 const saida = [...produtos.values()].map((p) => ({
   nome: p.nome, aba: p.aba, referencias: [...p.referencias],
-  medidas: [...p.medidas.values()], revestimentos: [...p.revestimentos], opcoes: [...p.opcoes], observacoes: [...p.observacoes],
+  medidas: [...p.medidas.values()], revestimentos: [...p.revestimentos].filter(Boolean), observacoes: [...p.observacoes].filter(Boolean),
+  // "Tampo com Vidro 4mm - Normal" e "Tampo com Vidro 4mm" são a mesma opção
+  opcoes: [...new Map([...p.opcoes].filter(Boolean).map((o) => o.replace(/(4mm)\s*-\s*normal$/i, "$1")).map((o) => [o.toLowerCase(), o])).values()],
+  pedras: [...p.pedras].filter(([, v]) => v.size).map(([onde, v]) => ({ onde, opcoes: [...v] })),
 }));
 fs.writeFileSync(path.join(pasta, "tabela-extraida.json"), JSON.stringify(saida, null, 1));
 console.log(`Produtos na tabela: ${saida.length}`);

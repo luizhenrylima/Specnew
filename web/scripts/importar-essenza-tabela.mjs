@@ -1,11 +1,15 @@
 // Grava nas fichas dos produtos da Essenza as informações técnicas da tabela de vendas (tabela-extraida.json),
 // no mesmo padrão da Hommes: referência, medidas disponíveis, combinações de acabamento, opções e observações.
-// Uso (dentro de web/): node scripts/importar-essenza-tabela.mjs ../amostras/essenza
+// Uso (dentro de web/): node scripts/importar-essenza-tabela.mjs ../amostras/essenza [--simular] [slug ...]
+//   --simular  não grava nada: lista o que mudaria em cada produto
+//   slug ...   só esses produtos (sem o prefixo essenza-)
 import fs from "node:fs";
 import path from "node:path";
 import { createClient } from "@supabase/supabase-js";
 
-const [pasta] = process.argv.slice(2);
+const [pasta, ...resto] = process.argv.slice(2);
+const simular = resto.includes("--simular");
+const so = resto.filter((a) => !a.startsWith("--"));
 const env = Object.fromEntries(
   fs.readFileSync(new URL("../.env.local", import.meta.url), "utf8").split(/\r?\n/).filter((l) => l.includes("="))
     .map((l) => { const i = l.indexOf("="); return [l.slice(0, i).trim(), l.slice(i + 1).trim().replace(/^"|"$/g, "")]; })
@@ -34,7 +38,8 @@ const norm = (s) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase()
 const porNome = new Map(tabela.map((t) => [norm(t.nome), t]));
 // último recurso: mesmo nome sem a categoria, dentro de categorias compatíveis
 const nucleo = (s) => norm(s).replace(/^(mesa de jantar|mesa de centro|mesa lateral|mesa de cabeceira|mesa bistro|comoda dupla|comoda|aparador|buffet|cadeira|poltrona|banqueta|banco|cama|carro bar|bar|escrivaninha|espelho|luminaria|rack|pufe?|puff|estante|cristaleira|penteadeira|mancebo)\s+/, "");
-const categoriaDe = (s) => norm(s).split(" ").slice(0, 2).join(" ");
+// categoria inteira ("mesa de centro" não é "mesa lateral"), para nunca ligar um produto à linha de outra categoria
+const categoriaDe = (s) => { const t = norm(s); return t.slice(0, t.length - nucleo(s).length).trim() || t.split(" ")[0]; };
 
 // grafias diferentes entre o arquivo .skp e a tabela (conferidas à mão)
 const MANUAL = {
@@ -43,15 +48,21 @@ const MANUAL = {
   "Mesa de Centro York Retangular": [/^Mesa de Centro York$/], "Mesa de Centro Minato Retangular": [/^Mesa de Centro Minato$/],
   "Mesa de Centro Chanell": [/^Mesa de Centro Chanel$/], "Mesa de Centro Yin Yang": [/^Mesa de Centro Yin$/],
   "Rack Planíce": [/^Rack Planície$/], "Espelho Eros Redondo": [/^Espelho Eros$/], "Espelho Urca Orgânico": [/^Espelho Urca Irregular/],
+  "Mesa de Centro Irlanda Redonda": [/^Mesa de Centro Irlanda$/],
 };
 const { data: marca } = await sb.from("marcas").select("id").eq("slug", "essenza").single();
-const { data: produtos } = await sb.from("produtos").select("id, slug, nome, especificacoes").eq("marca_id", marca.id);
+const { data: todos } = await sb.from("produtos").select("id, slug, nome, referencia, especificacoes, notas_acabamento, produto_medidas(rotulo)").eq("marca_id", marca.id);
+const produtos = so.length ? todos.filter((p) => so.includes(p.slug.replace(/^essenza-/, ""))) : todos;
+// uma linha com o nome exato de outro produto cadastrado é dele ("Mesa de Jantar York II" não serve para a "York")
+const donos = new Map(todos.map((x) => [norm(x.nome), x.id]));
+const livre = (linha, p) => !donos.has(norm(linha.nome)) || donos.get(norm(linha.nome)) === p.id;
 let ligados = 0;
 const sem = [];
+const mudancas = [];
 for (const p of produtos) {
   let t = porNome.get(norm(p.nome));
   if (!t) {
-    const cands = tabela.filter((x) => nucleo(x.nome) === nucleo(p.nome) && categoriaDe(x.nome).split(" ")[0] === categoriaDe(p.nome).split(" ")[0]);
+    const cands = tabela.filter((x) => nucleo(x.nome) === nucleo(p.nome) && categoriaDe(x.nome) === categoriaDe(p.nome) && livre(x, p));
     if (cands.length === 1) t = cands[0];
   }
   if (!t && MANUAL[p.nome]) {
@@ -70,8 +81,8 @@ for (const p of produtos) {
     // linhas da mesma categoria cujo nome contém o nome do produto; junta todas
     const nu = nucleo(p.nome);
     const re = new RegExp(`(^| )${nu.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}( |$)`);
-    const cat = norm(p.nome).split(" ")[0];
-    const versoes = nu.length >= 3 ? tabela.filter((x) => norm(x.nome).split(" ")[0] === cat && re.test(norm(x.nome))) : [];
+    const cat = categoriaDe(p.nome);
+    const versoes = nu.length >= 3 ? tabela.filter((x) => categoriaDe(x.nome) === cat && re.test(norm(x.nome)) && livre(x, p)) : [];
     if (versoes.length) {
       const uniao = (k) => [...new Set(versoes.flatMap((v) => v[k]))];
       t = {
@@ -84,18 +95,39 @@ for (const p of produtos) {
   if (!t) { sem.push(p.nome); continue; }
   ligados++;
   const esp = p.especificacoes ?? {};
+  const obsNovas = t.observacoes.length ? t.observacoes : esp.observacoes ?? [];
   const atualizar = {
-    referencia: t.referencias[0] ?? null,
+    referencia: t.referencias[0] ?? p.referencia ?? null,
     especificacoes: {
       ...esp,
-      referencias: t.referencias,
-      revestimentos: t.revestimentos,
-      aplicacoes: t.opcoes.length ? [{ tipo: "Opções", onde: null, opcoes: t.opcoes }] : [],
-      observacoes: t.observacoes,
-      medidas_tabela: t.medidas.map((m) => ({ rotulo: m.rotulo, ref: m.ref, base: m.base })),
+      // o que a tabela não traz (linha incompleta) fica como estava
+      referencias: t.referencias.length ? t.referencias : esp.referencias ?? [],
+      revestimentos: t.revestimentos.length ? t.revestimentos : esp.revestimentos ?? [],
+      aplicacoes: [
+        ...(t.opcoes.length ? [{ tipo: "Opções", onde: null, opcoes: t.opcoes }] : (esp.aplicacoes ?? []).filter((a) => a.tipo === "Opções")),
+        ...(t.pedras ?? []).map((x) => ({ tipo: "Pedras sinterizadas do tampo", onde: x.onde, opcoes: x.opcoes })),
+      ],
+      observacoes: obsNovas,
+      medidas_tabela: t.medidas.length ? t.medidas.map((m) => ({ rotulo: m.rotulo, ref: m.ref, base: m.base })) : esp.medidas_tabela ?? [],
     },
-    notas_acabamento: t.observacoes,
+    notas_acabamento: obsNovas,
   };
+  if (simular) {
+    // o banco (jsonb) devolve as chaves em outra ordem: compara sem depender dela
+    const ordenar = (v) => Array.isArray(v) ? v.map(ordenar) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, ordenar(v[k])])) : v;
+    const igual = (a, b) => JSON.stringify(ordenar(a ?? [])) === JSON.stringify(ordenar(b ?? []));
+    const campos = ["referencias", "revestimentos", "aplicacoes", "observacoes", "medidas_tabela"].filter((k) => !igual(esp[k], atualizar.especificacoes[k]));
+    const medNovas = [...new Set(t.medidas.map((m) => m.rotulo))];
+    const medAtuais = (p.produto_medidas ?? []).map((m) => m.rotulo);
+    if (t.medidas.length && !igual([...medAtuais].sort(), [...medNovas].sort())) campos.push("medidas disponíveis");
+    if ((p.referencia ?? null) !== atualizar.referencia) campos.push("referência");
+    if (!igual(p.notas_acabamento, atualizar.notas_acabamento)) campos.push("notas");
+    const ficha = (e, r, m, n) => ({ referencia: r, referencias: e.referencias ?? [], revestimentos: e.revestimentos ?? [], opcoes: (e.aplicacoes ?? []).flatMap((a) => a.opcoes), observacoes: e.observacoes ?? [], medidas: m, notas: n ?? [] });
+    mudancas.push({ slug: p.slug, nome: p.nome, tabela: t.nome, aba: t.aba ?? null, exato: porNome.get(norm(p.nome)) === t, campos,
+      antes: ficha(esp, p.referencia, medAtuais, p.notas_acabamento),
+      depois: ficha(atualizar.especificacoes, atualizar.referencia, t.medidas.length ? medNovas : medAtuais, atualizar.notas_acabamento) });
+    continue;
+  }
   const { error } = await tentar(() => sb.from("produtos").update(atualizar).eq("id", p.id));
   if (error) throw new Error(`${p.slug}: ${error.message}`);
   // medidas disponíveis: as da tabela (oficiais), sem repetir
@@ -107,6 +139,11 @@ for (const p of produtos) {
     }))));
     if (e2) throw new Error(`${p.slug} medidas: ${e2.message}`);
   }
+}
+if (simular) {
+  fs.writeFileSync(path.join(pasta, "tabela-simulacao.json"), JSON.stringify(mudancas, null, 1));
+  const muda = mudancas.filter((m) => m.campos.length);
+  console.log(`SIMULAÇÃO (nada gravado): ${mudancas.length} ligados · mudariam: ${muda.length} · iguais: ${mudancas.length - muda.length}`);
 }
 console.log(`Produtos ligados à tabela: ${ligados} de ${produtos.length}`);
 console.log(`Sem linha na tabela (${sem.length}): ${sem.join(", ")}`);
