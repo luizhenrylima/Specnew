@@ -5,14 +5,20 @@
 //
 // Entradas em <pasta>: site-casado.json (essenza-casar.mjs), classes.json (blender-classificar-materiais.py),
 //   acabamentos-site/ (essenza-site.mjs), conversao/<slug>/cena.json
-// Uso (dentro de web/): node scripts/importar-essenza.mjs ../amostras/essenza
+// Uso (dentro de web/): node scripts/importar-essenza.mjs ../amostras/essenza [--so-produtos] [slug ...]
+//   --so-produtos  pula a biblioteca e as famílias (passos 1 e 2) e só atualiza os produtos
+//   slug ...       só esses produtos (sem o prefixo essenza-). Use sempre que a pasta não tiver os dados de TODOS os
+//                  produtos: o passo 3 apaga descrição e peças de quem não estiver no site-casado.json.
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { createClient } from "@supabase/supabase-js";
 
-const [pasta] = process.argv.slice(2);
+const [pasta, ...resto] = process.argv.slice(2);
+const soProdutos = resto.includes("--so-produtos");
+const so = resto.filter((a) => !a.startsWith("--"));
+if (soProdutos && !so.length) { console.error("--so-produtos precisa da lista de slugs"); process.exit(1); }
 const aqui = path.dirname(fileURLToPath(import.meta.url));
 const raiz = path.resolve(aqui, "..", "..");
 const BLENDER = process.env.BLENDER ?? path.join(raiz, "ferramentas", "blender-4.2.23-windows-x64", "blender.exe");
@@ -52,60 +58,62 @@ const CLASSE = {
 
 const { data: marca } = await sb.from("marcas").select("id").eq("slug", "essenza").single();
 
-// ---------------------------------------------------------------- 1) biblioteca
-const dirFotos = path.join(pasta, "acabamentos-site");
-const lista = JSON.parse(fs.readFileSync(path.join(dirFotos, "acabamentos.json"), "utf8"));
-const web = path.join(dirFotos, "_web");
-fs.mkdirSync(web, { recursive: true });
-const codigo = (it) => `essenza-${slug(it.grupo)}-${it.arquivo.split("_")[0]}`;
-const texturas = lista.filter((it) => GRUPOS[it.grupo]?.tipo === "textura");
-const cores = lista.filter((it) => GRUPOS[it.grupo]?.tipo === "cor");
-fs.writeFileSync(path.join(web, "lista.txt"), texturas.map((it) => `${path.resolve(dirFotos, it.arquivo)}|${path.resolve(web, codigo(it))}`).join("\n"));
-let r = spawnSync(BLENDER, ["-b", "-P", path.join(aqui, "blender-texturas-melhorar.py"), "--", path.join(web, "lista.txt")], { encoding: "utf8", maxBuffer: 1 << 28, timeout: 3_600_000 });
-console.log(`Texturas: ${(r.stdout.match(/^OK /gm) || []).length} de ${texturas.length}`);
-r = spawnSync(BLENDER, ["-b", "-P", path.join(aqui, "blender-cor-media.py"), "--", path.join(web, "cores.json"), ...cores.map((it) => path.resolve(dirFotos, it.arquivo))], { encoding: "utf8", maxBuffer: 1 << 28 });
-const corDe = JSON.parse(fs.readFileSync(path.join(web, "cores.json"), "utf8"));
-console.log(`Cores: ${Object.keys(corDe).length} de ${cores.length}`);
+if (!soProdutos) {
+  // ---------------------------------------------------------------- 1) biblioteca
+  const dirFotos = path.join(pasta, "acabamentos-site");
+  const lista = JSON.parse(fs.readFileSync(path.join(dirFotos, "acabamentos.json"), "utf8"));
+  const web = path.join(dirFotos, "_web");
+  fs.mkdirSync(web, { recursive: true });
+  const codigo = (it) => `essenza-${slug(it.grupo)}-${it.arquivo.split("_")[0]}`;
+  const texturas = lista.filter((it) => GRUPOS[it.grupo]?.tipo === "textura");
+  const cores = lista.filter((it) => GRUPOS[it.grupo]?.tipo === "cor");
+  fs.writeFileSync(path.join(web, "lista.txt"), texturas.map((it) => `${path.resolve(dirFotos, it.arquivo)}|${path.resolve(web, codigo(it))}`).join("\n"));
+  let r = spawnSync(BLENDER, ["-b", "-P", path.join(aqui, "blender-texturas-melhorar.py"), "--", path.join(web, "lista.txt")], { encoding: "utf8", maxBuffer: 1 << 28, timeout: 3_600_000 });
+  console.log(`Texturas: ${(r.stdout.match(/^OK /gm) || []).length} de ${texturas.length}`);
+  r = spawnSync(BLENDER, ["-b", "-P", path.join(aqui, "blender-cor-media.py"), "--", path.join(web, "cores.json"), ...cores.map((it) => path.resolve(dirFotos, it.arquivo))], { encoding: "utf8", maxBuffer: 1 << 28 });
+  const corDe = JSON.parse(fs.readFileSync(path.join(web, "cores.json"), "utf8"));
+  console.log(`Cores: ${Object.keys(corDe).length} de ${cores.length}`);
 
-const enviar = async (destino, arquivo) => {
-  const { error } = await sb.storage.from("publico").upload(destino, fs.readFileSync(arquivo), { contentType: "image/jpeg", upsert: true });
-  if (error) throw new Error(`${destino}: ${error.message}`);
-  return destino;
-};
-const { data: existentes } = await sb.from("acabamentos").select("id, codigo").eq("marca_id", marca.id);
-const idPorCodigo = new Map(existentes.map((x) => [x.codigo, x.id]));
-let n = 0;
-for (const [ordem, it] of lista.entries()) {
-  const g = GRUPOS[it.grupo];
-  if (!g) { console.log(`grupo desconhecido: ${it.grupo}`); continue; }
-  const cod = codigo(it);
-  const linha = {
-    marca_id: marca.id, codigo: cod, nome: it.nome, categoria: it.grupo, fornecedor: "Essenza", colecao: colecao(it.grupo),
-    rugosidade: g.rug, metalico: g.met, ordem, ativo: true, cor_hex: corDe[it.arquivo] ?? null,
-    tamanho_real_cm: null, tamanho_real_altura_cm: null, textura_cor_path: null, textura_normal_path: null, textura_miniatura_path: null,
+  const enviar = async (destino, arquivo) => {
+    const { error } = await sb.storage.from("publico").upload(destino, fs.readFileSync(arquivo), { contentType: "image/jpeg", upsert: true });
+    if (error) throw new Error(`${destino}: ${error.message}`);
+    return destino;
   };
-  if (g.tipo === "textura" && fs.existsSync(path.join(web, `${cod}-cor.jpg`))) {
-    const base = `acabamentos/essenza/${slug(it.grupo)}/${cod}`;
-    linha.textura_cor_path = await enviar(`${base}-cor.jpg`, path.join(web, `${cod}-cor.jpg`));
-    linha.textura_normal_path = await enviar(`${base}-normal.jpg`, path.join(web, `${cod}-normal.jpg`));
-    linha.textura_miniatura_path = await enviar(`${base}-mini.jpg`, path.join(web, `${cod}-mini.jpg`));
-    const rec = JSON.parse(fs.readFileSync(path.join(web, `${cod}-recorte.json`), "utf8"));
-    linha.tamanho_real_cm = +(g.cm * rec.largura).toFixed(1);
-    linha.tamanho_real_altura_cm = +(g.cm * rec.altura).toFixed(1);
+  const { data: existentes } = await sb.from("acabamentos").select("id, codigo").eq("marca_id", marca.id);
+  const idPorCodigo = new Map(existentes.map((x) => [x.codigo, x.id]));
+  let n = 0;
+  for (const [ordem, it] of lista.entries()) {
+    const g = GRUPOS[it.grupo];
+    if (!g) { console.log(`grupo desconhecido: ${it.grupo}`); continue; }
+    const cod = codigo(it);
+    const linha = {
+      marca_id: marca.id, codigo: cod, nome: it.nome, categoria: it.grupo, fornecedor: "Essenza", colecao: colecao(it.grupo),
+      rugosidade: g.rug, metalico: g.met, ordem, ativo: true, cor_hex: corDe[it.arquivo] ?? null,
+      tamanho_real_cm: null, tamanho_real_altura_cm: null, textura_cor_path: null, textura_normal_path: null, textura_miniatura_path: null,
+    };
+    if (g.tipo === "textura" && fs.existsSync(path.join(web, `${cod}-cor.jpg`))) {
+      const base = `acabamentos/essenza/${slug(it.grupo)}/${cod}`;
+      linha.textura_cor_path = await enviar(`${base}-cor.jpg`, path.join(web, `${cod}-cor.jpg`));
+      linha.textura_normal_path = await enviar(`${base}-normal.jpg`, path.join(web, `${cod}-normal.jpg`));
+      linha.textura_miniatura_path = await enviar(`${base}-mini.jpg`, path.join(web, `${cod}-mini.jpg`));
+      const rec = JSON.parse(fs.readFileSync(path.join(web, `${cod}-recorte.json`), "utf8"));
+      linha.tamanho_real_cm = +(g.cm * rec.largura).toFixed(1);
+      linha.tamanho_real_altura_cm = +(g.cm * rec.altura).toFixed(1);
+    }
+    const id = idPorCodigo.get(cod);
+    const { error } = id ? await sb.from("acabamentos").update(linha).eq("id", id) : await sb.from("acabamentos").insert(linha);
+    if (error) throw new Error(`${cod}: ${error.message}`);
+    n++;
   }
-  const id = idPorCodigo.get(cod);
-  const { error } = id ? await sb.from("acabamentos").update(linha).eq("id", id) : await sb.from("acabamentos").insert(linha);
-  if (error) throw new Error(`${cod}: ${error.message}`);
-  n++;
-}
-console.log(`Acabamentos Essenza gravados: ${n}`);
+  console.log(`Acabamentos Essenza gravados: ${n}`);
 
-// ---------------------------------------------------------------- 2) famílias da marca
-const familias = Object.entries(GRUPOS).map(([grupo, g], ordem) => ({
-  marca_id: marca.id, familia: g.familia, rotulo: g.rotulo, colecoes: [colecao(grupo)], brilho: g.brilho ?? null, ordem,
-}));
-let { error: ef } = await sb.from("marca_familias").upsert(familias, { onConflict: "marca_id,familia" });
-if (ef) throw ef;
+  // ---------------------------------------------------------------- 2) famílias da marca
+  const familias = Object.entries(GRUPOS).map(([grupo, g], ordem) => ({
+    marca_id: marca.id, familia: g.familia, rotulo: g.rotulo, colecoes: [colecao(grupo)], brilho: g.brilho ?? null, ordem,
+  }));
+  let { error: ef } = await sb.from("marca_familias").upsert(familias, { onConflict: "marca_id,familia" });
+  if (ef) throw ef;
+}
 
 // ---------------------------------------------------------------- 3) produtos
 const casado = ler("site-casado.json");
@@ -114,6 +122,7 @@ const { data: produtos } = await sb.from("produtos").select("id, slug").eq("marc
 let comPartes = 0, comDescricao = 0;
 for (const p of produtos) {
   const s = p.slug.replace(/^essenza-/, "");
+  if (so.length && !so.includes(s)) continue;
   const site = casado[s];
   const cls = classes[s] ?? {};
   const atualizar = {};

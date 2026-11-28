@@ -7,7 +7,10 @@ import os
 import sys
 import traceback
 
-lista = sys.argv[sys.argv.index("--") + 1]
+args = sys.argv[sys.argv.index("--") + 1:]
+lista = args[0]
+# formatos opcionais, separados por vírgula (ex.: "fbx"); sem nada exporta os três
+FORMATOS = set(args[1].split(",")) if len(args) > 1 else {"fbx", "dae", "3ds"}
 
 # Exportador 3DS é uma extensão oficial no Blender 4.2+ (instalada no Blender portátil em ferramentas/).
 try:
@@ -98,25 +101,27 @@ def exportar(glb, pasta, nome):
         if ob.type == "MESH":
             ob.name = nome if len(bpy.data.meshes) == 1 else ob.name
 
-    os.makedirs(os.path.join(pasta, "fbx"), exist_ok=True)
-    bpy.ops.export_scene.fbx(
-        filepath=os.path.join(pasta, "fbx", f"{nome}.fbx"),
-        path_mode="COPY", embed_textures=True,
-        apply_unit_scale=True, apply_scale_options="FBX_SCALE_UNITS",
-        axis_forward="-Z", axis_up="Y", use_mesh_modifiers=True, mesh_smooth_type="FACE",
-    )
-    print(f"FEITO fbx {nome}", flush=True)
+    if "fbx" in FORMATOS:
+        os.makedirs(os.path.join(pasta, "fbx"), exist_ok=True)
+        bpy.ops.export_scene.fbx(
+            filepath=os.path.join(pasta, "fbx", f"{nome}.fbx"),
+            path_mode="COPY", embed_textures=True,
+            apply_unit_scale=True, apply_scale_options="FBX_SCALE_UNITS",
+            axis_forward="-Z", axis_up="Y", use_mesh_modifiers=True, mesh_smooth_type="FACE",
+        )
+        print(f"FEITO fbx {nome}", flush=True)
 
-    dae = os.path.join(pasta, "dae")
-    os.makedirs(dae, exist_ok=True)
-    bpy.ops.wm.collada_export(
-        filepath=os.path.join(dae, f"{nome}.dae"),
-        use_texture_copies=True, export_global_forward_selection="-Z", export_global_up_selection="Y",
-        apply_global_orientation=False, triangulate=False,
-    )
-    print(f"FEITO dae {nome}", flush=True)
+    if "dae" in FORMATOS:
+        dae = os.path.join(pasta, "dae")
+        os.makedirs(dae, exist_ok=True)
+        bpy.ops.wm.collada_export(
+            filepath=os.path.join(dae, f"{nome}.dae"),
+            use_texture_copies=True, export_global_forward_selection="-Z", export_global_up_selection="Y",
+            apply_global_orientation=False, triangulate=False,
+        )
+        print(f"FEITO dae {nome}", flush=True)
 
-    if TEM_3DS:
+    if "3ds" in FORMATOS and TEM_3DS:
         dividir_para_3ds()
         tds = os.path.join(pasta, "3ds")
         os.makedirs(tds, exist_ok=True)

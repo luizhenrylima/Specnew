@@ -1,9 +1,10 @@
-// Gera FBX, DAE, 3DS (Blender), DWG (ODA File Converter) e SKP (SketchUp C SDK) de cada produto e envia para o Storage.
+// Gera FBX (Blender), DWG (ODA File Converter) e SKP (SketchUp C SDK) de cada produto e envia para o Storage.
+// (DAE e 3DS saíram dos downloads; o OBJ é gerado por gerar-downloads.mjs.)
 // O DWG é um desenho técnico 2D (vista frontal, lateral e planta, só linhas visíveis, em cm), feito por
 // desenho-2d.mjs a partir do GLB e convertido de DXF para DWG pelo ODA.
 // As ferramentas ficam em ../ferramentas (fora do Git). Os arquivos de trabalho ficam em ../amostras/<marca>/conversao.
 //
-// Uso (dentro de web/):  node scripts/gerar-downloads-extras.mjs <slug-da-marca> [slug-do-produto] [--formatos=fbx,dae,3ds,dwg,skp] [--lote=20] [--refazer]
+// Uso (dentro de web/):  node scripts/gerar-downloads-extras.mjs <slug-da-marca> [slug-do-produto] [--formatos=fbx,dwg,skp] [--lote=20] [--refazer]
 // Retoma de onde parou: produtos que já têm todos os formatos pedidos no banco são pulados.
 import fs from "node:fs";
 import path from "node:path";
@@ -15,12 +16,12 @@ import { NodeIO } from "@gltf-transform/core";
 import { extrair } from "./geometria.mjs";
 import { gerarDxf2d } from "./desenho-2d.mjs";
 
-const TODOS = ["fbx", "dae", "3ds", "dwg", "skp"];
+const TODOS = ["fbx", "dwg", "skp"];
 const flags = process.argv.slice(2).filter((a) => a.startsWith("--"));
 const [slugMarca, soProduto] = process.argv.slice(2).filter((a) => !a.startsWith("--"));
 const pedidos = (flags.find((f) => f.startsWith("--formatos="))?.split("=")[1].split(",") ?? TODOS).map((f) => f.trim());
 if (!slugMarca || pedidos.some((f) => !TODOS.includes(f))) {
-  console.error("uso: node scripts/gerar-downloads-extras.mjs <marca> [produto] [--formatos=fbx,dae,3ds,dwg,skp]");
+  console.error("uso: node scripts/gerar-downloads-extras.mjs <marca> [produto] [--formatos=fbx,dwg,skp]");
   process.exit(1);
 }
 const quer = (f) => pedidos.includes(f);
@@ -51,7 +52,7 @@ if (fs.existsSync(trava) && vivo(Number(fs.readFileSync(trava, "utf8")))) {
 fs.mkdirSync(trabalho, { recursive: true });
 fs.writeFileSync(trava, String(process.pid));
 process.on("exit", () => { try { if (fs.readFileSync(trava, "utf8") === String(process.pid)) fs.rmSync(trava); } catch {} });
-const usaBlender = ["fbx", "dae", "3ds", "skp"].some(quer);
+const usaBlender = ["fbx", "skp"].some(quer);
 const precisa = [...(usaBlender ? [BLENDER] : []), ...(quer("dwg") ? [ODA] : []), ...(quer("skp") ? [PYTHON, path.join(SKP_SDK, "SketchUpAPI.dll")] : [])];
 for (const f of precisa) if (!fs.existsSync(f)) { console.error(`Ferramenta não encontrada: ${f}`); process.exit(1); }
 
@@ -104,7 +105,6 @@ for (let i = 0; i < todos.length; i += 100) {
 const produtos = refazer ? todos : todos.filter((p) => pedidos.some((f) => !(feitos.get(p.id) ?? []).includes(f)));
 console.log(`Produtos: ${todos.length} · já completos: ${todos.length - produtos.length} · a gerar: ${produtos.length} · lotes de ${LOTE} · formatos: ${pedidos.join(", ")}`);
 
-const zipPasta = (dir) => zipSync(Object.fromEntries(fs.readdirSync(dir).map((f) => [f, new Uint8Array(fs.readFileSync(path.join(dir, f)))])), { level: 6 });
 const enviar = async (caminho, dados, tipo) => tentar(async () => {
   const { error: e } = await sb.storage.from("publico").upload(caminho, dados, { contentType: tipo, upsert: true });
   if (e) throw new Error(e.message);
@@ -141,16 +141,15 @@ for (let ini = 0; ini < produtos.length; ini += LOTE) {
   const lista = path.join(trabalho, "lista.txt");
   fs.writeFileSync(lista, linhasLista.join("\n"));
 
-  // Blender: FBX, DAE, 3DS (um processo por lote)
-  // um processo por produto, com prazo; se estourar, fica o que já foi gravado por inteiro (FBX/DAE) e some o 3DS pela metade
-  if (quer("fbx") || quer("dae") || quer("3ds")) {
+  // Blender: FBX, um processo por produto, com prazo (se estourar, o FBX pela metade é descartado)
+  if (quer("fbx")) {
     for (const linha of linhasLista) {
       const [, dir, slug] = linha.split("|");
       const um = path.join(trabalho, "_um.txt");
       fs.writeFileSync(um, linha);
-      const saida = rodar(BLENDER, ["-b", "-P", path.join(aqui, "blender-exportar.py"), "--", um], `Blender ${slug}`, 6);
+      const saida = rodar(BLENDER, ["-b", "-P", path.join(aqui, "blender-exportar.py"), "--", um, "fbx"], `Blender ${slug}`, 6);
       if (!new RegExp(`^OK ${slug}`, "m").test(saida)) {
-        for (const f of ["fbx", "dae", "3ds"]) if (!new RegExp(`^FEITO ${f} ${slug}`, "m").test(saida)) fs.rmSync(path.join(dir, f), { recursive: true, force: true });
+        for (const f of ["fbx"]) if (!new RegExp(`^FEITO ${f} ${slug}`, "m").test(saida)) fs.rmSync(path.join(dir, f), { recursive: true, force: true });
       }
     }
   }
@@ -185,8 +184,6 @@ for (let ini = 0; ini < produtos.length; ini += LOTE) {
     };
     const fbx = path.join(dir, "fbx", `${p.slug}.fbx`);
     if (quer("fbx") && fs.existsSync(fbx)) await subir("fbx", `${base}.fbx`, fs.readFileSync(fbx), "application/octet-stream", `${p.slug}.fbx`);
-    if (quer("dae") && fs.existsSync(path.join(dir, "dae", `${p.slug}.dae`))) await subir("dae", `${base}.dae.zip`, zipPasta(path.join(dir, "dae")), "application/zip");
-    if (quer("3ds") && fs.existsSync(path.join(dir, "3ds", `${p.slug}.3ds`))) await subir("3ds", `${base}.3ds.zip`, zipPasta(path.join(dir, "3ds")), "application/zip");
     const dwg = path.join(dwgDir, `${p.slug}.dwg`);
     if (quer("dwg") && fs.existsSync(dwg)) await subir("dwg", `${base}.dwg`, fs.readFileSync(dwg), "application/acad");
     const skp = path.join(dir, "skp", `${p.slug}.skp`);

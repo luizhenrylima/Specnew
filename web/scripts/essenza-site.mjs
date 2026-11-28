@@ -6,7 +6,8 @@
 import fs from "node:fs";
 import path from "node:path";
 
-const [pasta] = process.argv.slice(2);
+// --sem-fotos: só lê as páginas (as fotos de acabamento só servem para refazer a biblioteca em importar-essenza.mjs)
+const [pasta, ...flagsSite] = process.argv.slice(2);
 const BASE = "https://www.essenzamoveis.com.br";
 const UA = { "User-Agent": "Mozilla/5.0 (Specifica catalogo; leitura do catalogo publico)" };
 const esperar = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -78,6 +79,7 @@ for (const u of urls) {
 }
 fs.writeFileSync(saida, JSON.stringify(prontos, null, 1));
 console.log(`Produtos lidos: ${prontos.length}`);
+if (flagsSite.includes("--sem-fotos")) process.exit(0);
 
 // fotos de acabamento em 1000 px
 const dirFotos = path.join(pasta, "acabamentos-site");

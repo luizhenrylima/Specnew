@@ -47,15 +47,12 @@ export async function generateMetadata({ params }: { params: Promise<{ slug: str
 }
 
 // Ordem e textos dos downloads. Formatos ainda não gerados aparecem como "Em breve".
+// Só estes quatro aparecem para o arquiteto (DXF 3D, DAE, 3DS e GLB saíram da página).
 const FORMATOS = [
   { formato: "dwg", titulo: "DWG", uso: "AutoCAD · planta e vistas 2D em centímetros", extensao: ".dwg", grupo: "cad" },
-  { formato: "dxf", titulo: "DXF 3D", uso: "AutoCAD, Revit, ArchiCAD · em milímetros", extensao: ".dxf", grupo: "cad" },
   { formato: "skp", titulo: "SKP", uso: "SketchUp 2017 ou mais recente · em centímetros", extensao: ".skp", grupo: "3d" },
   { formato: "obj", titulo: "OBJ com texturas", uso: "Lumion, SketchUp, 3ds Max, Revit · em metros", extensao: "-obj.zip", grupo: "3d" },
   { formato: "fbx", titulo: "FBX", uso: "Lumion, 3ds Max, Twinmotion, D5", extensao: ".fbx", grupo: "3d" },
-  { formato: "dae", titulo: "DAE (Collada)", uso: "Lumion, SketchUp", extensao: "-dae.zip", grupo: "3d" },
-  { formato: "3ds", titulo: "3DS", uso: "3ds Max, Lumion", extensao: "-3ds.zip", grupo: "3d" },
-  { formato: "glb", titulo: "GLB", uso: "Visualizadores web, Blender, realidade aumentada", extensao: ".glb", grupo: "3d" },
 ] as const;
 
 const tamanho = (b: number) => (b > 1024 * 1024 ? `${(b / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`);
@@ -82,9 +79,7 @@ export default async function PaginaProduto({ params }: { params: Promise<{ slug
   const dados = await buscarAcabamentos(p.marca_id, partes);
 
   const arquivos: ArquivoDownload[] = FORMATOS.map((f) => {
-    const arq = f.formato === "glb"
-      ? (p.glb_path ? { path: p.glb_path, tamanho_bytes: null } : null)
-      : gerados.find((d) => d.formato === f.formato);
+    const arq = gerados.find((d) => d.formato === f.formato);
     const url = arq ? urlPublica(arq.path) : null;
     return {
       formato: f.formato, titulo: f.titulo, uso: f.uso, grupo: f.grupo,

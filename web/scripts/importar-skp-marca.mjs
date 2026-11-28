@@ -38,6 +38,7 @@ const CATEGORIAS = [
   ["Mesa de Jantar"], ["Mesa de Centro"], ["Mesa Lateral"], ["Mesa de Cabeceira"], ["Criado-Mudo", "Mesa de Cabeceira"],
   ["Mesa Bistrô"], ["Cômoda Dupla", "Cômoda"], ["Cômoda"], ["Buffet"], ["Aparador"], ["Banqueta"], ["Banco"], ["Cadeira"],
   ["Poltrona"], ["Cama"], ["Carro Bar"], ["Bar"], ["Escrivaninha"], ["Espelho"], ["Luminária"], ["Rack"], ["Puff"],
+  ["Pufe"], ["Sofa Table"],
 ];
 function categoria(nome, pastaOrigem) {
   for (const [prefixo, cat] of CATEGORIAS) if (nome.startsWith(prefixo + " ") || nome === prefixo) return { cat: cat ?? prefixo, prefixo };

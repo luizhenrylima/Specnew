@@ -25,14 +25,13 @@ function IconeBaixar({ className = "" }: { className?: string }) {
   );
 }
 
-// Barra fixa no rodapé (como o resumo dos configuradores): produto, escolhas e os downloads em destaque.
-// "Ver todos" abre a gaveta com todos os formatos.
+// Barra fixa no rodapé (como o resumo dos configuradores): produto, escolhas e um único botão de downloads,
+// que abre a gaveta com todos os formatos.
 export default function Downloads({ nome, referencia, arquivos }: { nome: string; referencia: string | null; arquivos: ArquivoDownload[] }) {
   const [aberto, setAberto] = useState(false);
   const config = useConfigurador();
   const escolhas = config ? Object.values(config.escolhas) : [];
   const prontos = arquivos.filter((a) => a.url);
-  const rapidos = ["dwg", "skp"].map((f) => prontos.find((a) => a.formato === f)).filter((a): a is ArquivoDownload => !!a);
 
   useEffect(() => {
     if (!aberto) return;
@@ -61,16 +60,7 @@ export default function Downloads({ nome, referencia, arquivos }: { nome: string
             </p>
           </div>
 
-          <div className="flex flex-1 items-center justify-end gap-2 sm:flex-none">
-            {rapidos.map((a) => (
-              <a
-                key={a.formato}
-                href={a.url!}
-                className="hidden items-center gap-2 rounded-full border border-grafite/20 px-4 py-2.5 text-xs font-medium text-grafite transition hover:border-grafite md:inline-flex"
-              >
-                <IconeBaixar /> {a.titulo}
-              </a>
-            ))}
+          <div className="flex flex-1 items-center justify-end sm:flex-none">
             <button
               type="button"
               onClick={() => setAberto(true)}
