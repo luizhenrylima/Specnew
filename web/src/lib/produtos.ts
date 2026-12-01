@@ -100,6 +100,26 @@ export const buscarProduto = cache(async (slug: string, loja?: Loja): Promise<Pr
   };
 });
 
+// Todos os produtos publicados das marcas da loja, para o arquivo de links.
+export async function listarProdutos(loja: Loja) {
+  if (!loja.marcas.length) return [];
+  const marcaDe = new Map(loja.marcas.map((m) => [m.id, m.nome]));
+  const lista: { slug: string; nome: string; marca: string; categoria: string; referencia: string }[] = [];
+  for (let de = 0; ; de += 1000) {
+    const { data, error } = await criarClientePublico()
+      .from("produtos")
+      .select("slug, nome, categoria, referencia, marca_id")
+      .in("marca_id", [...marcaDe.keys()])
+      .order("slug")
+      .range(de, de + 999);
+    if (error) throw new Error(error.message);
+    for (const p of data ?? []) {
+      lista.push({ slug: p.slug, nome: p.nome, marca: marcaDe.get(p.marca_id) ?? "", categoria: p.categoria ?? "", referencia: p.referencia ?? "" });
+    }
+    if ((data ?? []).length < 1000) return lista;
+  }
+}
+
 // Produtos que a loja pode combinar (todas as marcas dela que têm modelo 3D). O banco devolve no máximo 1000 por vez.
 export async function listarItens(loja: Loja): Promise<ItemLista[]> {
   if (!loja.marcas.length) return [];

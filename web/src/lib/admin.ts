@@ -44,6 +44,13 @@ export const adminAtual = cache(async (): Promise<Admin | null> => {
   return { id, email: data.user.email ?? "" };
 });
 
+// Endereço do site aberto, para montar os links das lojas.
+export async function enderecoSite() {
+  const h = await headers();
+  const host = h.get("host") ?? "specnew.vercel.app";
+  return `${h.get("x-forwarded-proto") ?? (host.startsWith("localhost") ? "http" : "https")}://${host}`;
+}
+
 // Tentativas erradas por endereço de internet. Fica na memória do servidor: segura tentativas em série, além do limite do Supabase.
 const erros = new Map<string, number[]>();
 const JANELA = 15 * 60_000, MAXIMO = 6;

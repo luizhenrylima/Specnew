@@ -159,6 +159,7 @@ function CartaoLoja({ loja, marcas, site }: { loja: LojaAdmin; marcas: MarcaAdmi
           </>
         ) : (
           <>
+            {loja.ativa && !loja.todasMarcas && <a href={`/admin/links/${loja.id}`} className={botaoLeve}>Baixar links dos produtos</a>}
             <button type="button" disabled={aguardando} onClick={() => setConfirmar("codigo")} className={botaoLeve}>Gerar outro link</button>
             {loja.ativa ? (
               <button type="button" disabled={aguardando} onClick={() => setConfirmar("desativar")} className={botaoLeve}>Desativar</button>
