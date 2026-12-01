@@ -1,16 +1,19 @@
 // Cadastra uma marca cujos modelos vieram em .skp (convertidos por skp-extrair.py + blender-montar-glb.py).
-//   <pasta>/arquivos.json                 lista dos .skp (slug, nome do arquivo, pasta de origem)
+//   <pasta>/arquivos.json                 lista dos .skp (slug, nome do arquivo, pasta de origem; "nome" e "categoria"
+//                                         prontos, quando existem, valem como estão)
 //   <pasta>/conversao/<slug>/cena.json    medidas e tamanhos disponíveis (meta)
 //   <pasta>/conversao/<slug>/modelo.glb   modelo para o visualizador
 //   <pasta>/conversao/<slug>/previa.png   imagem do produto
 //   <pasta>/descricoes.json (opcional)    { "<slug>": "descrição" }
 //
-// Uso (dentro de web/): node scripts/importar-skp-marca.mjs ../amostras/essenza "Essenza" essenza [site]
+// Uso (dentro de web/): node scripts/importar-skp-marca.mjs ../amostras/essenza "Essenza" essenza [site] [--rascunho]
+//   --rascunho  entra sem aparecer no site (publique depois, com ficha, peças e downloads prontos)
 import fs from "node:fs";
 import path from "node:path";
 import { createClient } from "@supabase/supabase-js";
 
-const [pasta, nomeMarca, slugMarca, siteMarca] = process.argv.slice(2);
+const [pasta, nomeMarca, slugMarca, siteMarca] = process.argv.slice(2).filter((a) => !a.startsWith("--"));
+const status = process.argv.includes("--rascunho") ? "rascunho" : "publicado";
 if (!pasta || !nomeMarca || !slugMarca) { console.error("uso: node scripts/importar-skp-marca.mjs <pasta> <nome> <slug> [site]"); process.exit(1); }
 const env = Object.fromEntries(
   fs.readFileSync(new URL("../.env.local", import.meta.url), "utf8").split(/\r?\n/).filter((l) => l.includes("="))
@@ -62,8 +65,8 @@ for (const a of arquivos) {
   const glb = path.join(dir, "modelo.glb");
   if (!fs.existsSync(glb) || !fs.existsSync(path.join(dir, "cena.json"))) { console.log(`PULADO ${a.slug}: sem modelo`); pulados++; continue; }
   const { meta } = JSON.parse(fs.readFileSync(path.join(dir, "cena.json"), "utf8"));
-  const nome = nomeProduto(a.nome_arquivo);
-  const { cat, prefixo } = categoria(nome, a.categoria_pasta);
+  const nome = a.nome ?? nomeProduto(a.nome_arquivo);
+  const { cat, prefixo } = a.categoria ? { cat: a.categoria, prefixo: nome.startsWith(a.categoria + " ") ? a.categoria : "" } : categoria(nome, a.categoria_pasta);
   const slug = `${slugMarca}-${a.slug}`;
   const [L, P, A] = meta.medidas_cm;
   const glbPath = await enviar(`${slugMarca}/${slug}.glb`, glb, "model/gltf-binary");
@@ -71,7 +74,7 @@ for (const a of arquivos) {
   const linha = {
     marca_id: marca.id, slug, nome, categoria: cat, linha: prefixo ? nome.slice(prefixo.length).trim() || null : null,
     descricao: descricoes[a.slug] ?? null, largura_mm: Math.round(L * 10), profundidade_mm: Math.round(P * 10), altura_mm: Math.round(A * 10),
-    glb_path: glbPath, thumb_path: thumb, unidade_obj: "m", status: "publicado",
+    glb_path: glbPath, thumb_path: thumb, unidade_obj: "m", status,
     pendencia: meta.avisos?.length ? meta.avisos.join(" | ") : null,
   };
   const { data: prod, error } = await sb.from("produtos").upsert(linha, { onConflict: "slug" }).select("id").single();

@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
+import { buscarLoja } from "@/lib/lojas";
 import { criarClientePublico } from "@/lib/supabase/server";
 import { urlPublica } from "@/lib/supabase/env";
 
@@ -11,8 +12,11 @@ type Acabamento = { id: string; nome: string; colecao: string; cor_hex: string |
 type Parte = { rotulo: string; familias: string[]; ordem: number };
 
 // Página de conferência (fora do menu, sem indexação): mostra, por produto, que acabamentos o arquiteto vai poder escolher.
-export default async function Revisao({ params }: { params: Promise<{ marca: string }> }) {
-  const { marca: slugMarca } = await params;
+// Só abre no link da própria Specifica (loja com todas as marcas).
+export default async function Revisao({ params }: { params: Promise<{ loja: string; marca: string }> }) {
+  const { loja: codigo, marca: slugMarca } = await params;
+  const loja = await buscarLoja(codigo);
+  if (!loja?.todasMarcas) notFound();
   const sb = criarClientePublico();
   const { data: marca } = await sb.from("marcas").select("id, nome").eq("slug", slugMarca).maybeSingle();
   if (!marca) notFound();
@@ -96,7 +100,7 @@ export default async function Revisao({ params }: { params: Promise<{ marca: str
                   <tr key={p.slug + pt.rotulo} className={i === 0 ? "border-t border-neutral-200" : ""}>
                     {i === 0 && (
                       <td rowSpan={partes.length} className="py-2 pr-4 align-top">
-                        <a href={`/p/${p.slug}`} className="font-medium hover:underline">{p.nome}</a>
+                        <a href={`/${loja.codigo}/p/${p.slug}`} className="font-medium hover:underline">{p.nome}</a>
                         {notas.length > 0 && <p className="mt-1 max-w-xs text-xs text-neutral-500">{notas.join(" · ")}</p>}
                       </td>
                     )}

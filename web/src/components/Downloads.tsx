@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useConfigurador } from "./Configurador";
+import { useComposicao } from "./Composicao";
 
 export type ArquivoDownload = {
   formato: string;
@@ -30,8 +31,16 @@ function IconeBaixar({ className = "" }: { className?: string }) {
 export default function Downloads({ nome, referencia, arquivos }: { nome: string; referencia: string | null; arquivos: ArquivoDownload[] }) {
   const [aberto, setAberto] = useState(false);
   const config = useConfigurador();
+  const comp = useComposicao();
   const escolhas = config ? Object.values(config.escolhas) : [];
-  const prontos = arquivos.filter((a) => a.url);
+  // itens combinados na cena entram na mesma gaveta, cada um com os seus arquivos
+  const extras = comp ? [...new Set(comp.unidades.map((u) => u.slug))].map((s) => comp.produtos[s]).filter(Boolean) : [];
+  const produtos = [{ slug: "principal", nome, arquivos }, ...extras];
+  const escolhasExtras = extras.flatMap((p) => {
+    const nomes = [...new Set(Object.values(comp?.materiais[p.slug] ?? {}).map((a) => a.nome))];
+    return nomes.length ? [`${p.nome}: ${nomes.join(", ")}`] : [];
+  });
+  const prontos = produtos.flatMap((p) => p.arquivos).filter((a) => a.url);
 
   useEffect(() => {
     if (!aberto) return;
@@ -52,10 +61,11 @@ export default function Downloads({ nome, referencia, arquivos }: { nome: string
             <p className="truncate text-sm font-medium text-tinta">
               {nome}
               {referencia && <span className="font-light text-pedra"> · Ref. {referencia}</span>}
+              {extras.length > 0 && <span className="font-light text-pedra"> + {extras.map((p) => p.nome).join(" + ")}</span>}
             </p>
             <p className="truncate text-xs text-pedra">
-              {escolhas.length
-                ? escolhas.map((e) => `${e.parte}: ${e.acabamento.nome}`).join(" · ")
+              {escolhas.length || escolhasExtras.length
+                ? [...escolhas.map((e) => `${e.parte}: ${e.acabamento.nome}`), ...escolhasExtras].join(" · ")
                 : "Acabamento original"}
             </p>
           </div>
@@ -107,53 +117,59 @@ export default function Downloads({ nome, referencia, arquivos }: { nome: string
         </header>
 
         <div className="flex-1 overflow-y-auto px-6 py-6">
-          {GRUPOS.map((g) => {
-            const lista = arquivos.filter((a) => a.grupo === g.id);
-            if (!lista.length) return null;
-            return (
-              <section key={g.id} className="mb-8 last:mb-0">
-                <h3 className="mb-3 text-[10px] font-medium uppercase tracking-[0.2em] text-pedra">{g.titulo}</h3>
-                <ul className="space-y-2">
-                  {lista.map((a) => {
-                    const conteudo = (
-                      <>
-                        <span className={`grid h-12 w-12 shrink-0 place-items-center rounded-xl text-[11px] font-semibold tracking-wide ${a.url ? "bg-nevoa text-grafite" : "bg-linho text-pedra/60"}`}>
-                          {a.formato.toUpperCase()}
-                        </span>
-                        <span className="min-w-0 flex-1">
-                          <span className={`block text-sm font-medium ${a.url ? "text-tinta" : "text-pedra"}`}>{a.titulo}</span>
-                          <span className="block text-xs leading-snug text-pedra">{a.uso}</span>
-                        </span>
-                        {a.url ? (
-                          <span className="flex shrink-0 items-center gap-2 text-xs text-pedra">
-                            {a.tamanho}
-                            <span className="grid h-9 w-9 place-items-center rounded-full bg-grafite text-white transition group-hover:bg-cobre">
-                              <IconeBaixar />
+          {produtos.map((p) => (
+            <div key={p.slug} className="mb-10 last:mb-0">
+              {extras.length > 0 && <p className="mb-4 border-b border-nevoa pb-2 text-sm font-medium text-tinta">{p.nome}</p>}
+              {GRUPOS.map((g) => {
+                const lista = p.arquivos.filter((a) => a.grupo === g.id);
+                if (!lista.length) return null;
+                return (
+                  <section key={g.id} className="mb-8 last:mb-0">
+                    <h3 className="mb-3 text-[10px] font-medium uppercase tracking-[0.2em] text-pedra">{g.titulo}</h3>
+                    <ul className="space-y-2">
+                      {lista.map((a) => {
+                        const conteudo = (
+                          <>
+                            <span className={`grid h-12 w-12 shrink-0 place-items-center rounded-xl text-[11px] font-semibold tracking-wide ${a.url ? "bg-nevoa text-grafite" : "bg-linho text-pedra/60"}`}>
+                              {a.formato.toUpperCase()}
                             </span>
-                          </span>
-                        ) : (
-                          <span className="shrink-0 text-xs text-pedra">Em breve</span>
-                        )}
-                      </>
-                    );
-                    return (
-                      <li key={a.formato}>
-                        {a.url ? (
-                          <a href={a.url} className="group flex items-center gap-4 rounded-2xl border border-nevoa p-3 transition hover:border-grafite/30 hover:shadow-sm">
-                            {conteudo}
-                          </a>
-                        ) : (
-                          <div className="flex items-center gap-4 rounded-2xl border border-dashed border-nevoa p-3">{conteudo}</div>
-                        )}
-                      </li>
-                    );
-                  })}
-                </ul>
-              </section>
-            );
-          })}
+                            <span className="min-w-0 flex-1">
+                              <span className={`block text-sm font-medium ${a.url ? "text-tinta" : "text-pedra"}`}>{a.titulo}</span>
+                              <span className="block text-xs leading-snug text-pedra">{a.uso}</span>
+                            </span>
+                            {a.url ? (
+                              <span className="flex shrink-0 items-center gap-2 text-xs text-pedra">
+                                {a.tamanho}
+                                <span className="grid h-9 w-9 place-items-center rounded-full bg-grafite text-white transition group-hover:bg-cobre">
+                                  <IconeBaixar />
+                                </span>
+                              </span>
+                            ) : (
+                              <span className="shrink-0 text-xs text-pedra">Em breve</span>
+                            )}
+                          </>
+                        );
+                        return (
+                          <li key={a.formato}>
+                            {a.url ? (
+                              <a href={a.url} className="group flex items-center gap-4 rounded-2xl border border-nevoa p-3 transition hover:border-grafite/30 hover:shadow-sm">
+                                {conteudo}
+                              </a>
+                            ) : (
+                              <div className="flex items-center gap-4 rounded-2xl border border-dashed border-nevoa p-3">{conteudo}</div>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </section>
+                );
+              })}
+            </div>
+          ))}
           <p className="mt-6 text-xs leading-relaxed text-pedra">
             Os arquivos trazem o acabamento original do produto. Medidas reais, prontas para usar no seu projeto.
+            {extras.length > 0 && " Cada item da composição tem os seus próprios arquivos."}
           </p>
         </div>
       </aside>

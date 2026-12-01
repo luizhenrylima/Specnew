@@ -2,12 +2,13 @@
 // blender-partes.py (conversao/<slug>/partes.json) e sobe o modelo.glb novo no lugar do antigo.
 // Peça da ficha que não dá para separar no 3D (ex.: interno, puxador) entra sem materiais: o site avisa que a troca
 // não aparece na visualização, mas o arquiteto vê as opções.
-// Uso (dentro de web/): node scripts/importar-partes-essenza.mjs ../amostras/essenza [slug ...]
+// Uso (dentro de web/): node scripts/importar-partes-essenza.mjs ../amostras/essenza [--marca=essenza] [slug ...]
 import fs from "node:fs";
 import path from "node:path";
 import { createClient } from "@supabase/supabase-js";
 
-const [pasta, ...so] = process.argv.slice(2);
+const slugMarca = process.argv.find((a) => a.startsWith("--marca="))?.slice(8) ?? "essenza";
+const [pasta, ...so] = process.argv.slice(2).filter((a) => !a.startsWith("--"));
 const env = Object.fromEntries(
   fs.readFileSync(new URL("../.env.local", import.meta.url), "utf8").split(/\r?\n/).filter((l) => l.includes("="))
     .map((l) => { const i = l.indexOf("="); return [l.slice(0, i).trim(), l.slice(i + 1).trim().replace(/^"|"$/g, "")]; })
@@ -27,11 +28,11 @@ async function tentar(fn, rotulo) {
 }
 const nomeObj = (s) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 const defs = JSON.parse(fs.readFileSync(path.join(pasta, "partes-def.json"), "utf8"));
-const { data: marca } = await sb.from("marcas").select("id").eq("slug", "essenza").single();
+const { data: marca } = await sb.from("marcas").select("id").eq("slug", slugMarca).single();
 const { data: produtos } = await sb.from("produtos").select("id, slug, glb_path").eq("marca_id", marca.id);
 let n = 0;
 for (const p of produtos) {
-  const s = p.slug.replace(/^essenza-/, "");
+  const s = p.slug.startsWith(slugMarca + "-") ? p.slug.slice(slugMarca.length + 1) : p.slug;
   if (so.length && !so.includes(s)) continue;
   const dir = path.join(pasta, "conversao", s);
   const arq = path.join(dir, "partes.json");

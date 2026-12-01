@@ -23,6 +23,10 @@ pasta, saida, sdk = sys.argv[1:4]
 so = set(sys.argv[4:])
 # ajustes manuais por produto (<pasta da marca>/ajustes.json): "excluir" = nomes de componentes/grupos do topo que
 # não fazem parte do produto (ex.: mesas de cabeceira de composição ao lado da cama)
+#  "incluir"     só estes itens (nome do componente/grupo, ou as 3 medidas em cm quando o nome se repete), em qualquer nível
+#  "escala"      fator para modelos salvos na unidade errada (mm lidos como cm, polegadas...)
+#  "sem_planos"  ignora painéis de fundo da cena (um plano em pé, sem espessura, com mais de 1 m nos dois lados)
+#  a chave "*" vale para todos os produtos da marca
 _aj = os.path.join(os.path.dirname(os.path.abspath(pasta)), "ajustes.json")
 AJUSTES = json.load(open(_aj, encoding="utf-8")) if os.path.exists(_aj) else {}
 su = s.carregar(sdk)
@@ -183,7 +187,7 @@ def itens_topo(raiz, tpai=IDENT):
     return itens
 
 
-def candidatos(itens, pal=frozenset()):
+def candidatos(itens, pal=frozenset(), sem_planos=False):
     out = []
     for it in itens:
         if it["oculto"] or re.search(r"camera|fov", it["tag"], re.I):
@@ -194,6 +198,8 @@ def candidatos(itens, pal=frozenset()):
             it["dims"] = [min(v, 599) for v in it["dims"]]
             it["caixa_grande"] = True
         if max(it["dims"]) > 600 or max(it["dims"]) < 2:
+            continue
+        if sem_planos and it["dims"][2] > 100 and min(it["dims"][:2]) < 0.5 and max(it["dims"][:2]) > 100:
             continue
         if re.search(r"fundo infinito|stacy|pessoa|person|human|escala", it["def"], re.I):
             continue
@@ -434,18 +440,42 @@ for arq in arquivos:
     try:
         raiz = C.c_void_p()
         su.SUModelGetEntities(m, C.byref(raiz))
-        excluir = set(AJUSTES.get(slug, {}).get("excluir", []))
-        cands = [c for c in candidatos(itens_topo(raiz), palavras(slug)) if c["def"] not in excluir]
+        aj = {**AJUSTES.get("*", {}), **AJUSTES.get(slug, {})}
+        excluir, incluir, planos = set(aj.get("excluir", [])), aj.get("incluir", []), bool(aj.get("sem_planos"))
+        fe = float(aj.get("escala", 1))
+        raiz_t = [fe, 0, 0, 0, 0, fe, 0, 0, 0, 0, fe, 0, 0, 0, 0, 1]
+
+        def incluido(c):
+            return any(i == c["def"] if isinstance(i, str) else all(abs(a - b) <= 0.6 for a, b in zip(i, c["dims"])) for i in incluir)
+
+        def so_incluidos(lst):
+            sel = [c for c in lst if incluido(c)]
+            return sel or lst
+
+        cands = [c for c in candidatos(itens_topo(raiz, raiz_t), palavras(slug), planos) if c["def"] not in excluir]
+        cands = so_incluidos(cands)
         avisos = [f"componente com caixa enorme aceito pelo nome: {c['def']}" for c in cands if c.get("caixa_grande")]
         pal = palavras(slug)
-        escolhidos, tamanhos, av = escolher(cands, pal)
+        forcado = bool(incluir) and any(incluido(c) for c in cands)
+        escolhidos, tamanhos, av = (cands, [], []) if forcado else escolher(cands, pal)
         avisos += av
         # o produto escolhido é um grupo com conjuntos separados dentro (ex.: duas versões no mesmo grupo):
         # repete a escolha um nível abaixo
         for _ in range(3):
-            if len(escolhidos) != 1 or escolhidos[0].get("faces"):
+            if forcado or len(escolhidos) != 1 or escolhidos[0].get("faces"):
                 break
-            dentro = candidatos(itens_topo(escolhidos[0]["ents"], escolhidos[0]["t"]), pal)
+            dentro = candidatos(itens_topo(escolhidos[0]["ents"], escolhidos[0]["t"]), pal, planos)
+            if incluir and any(incluido(c) for c in dentro):
+                _, _, mat_pai = elem_info((su.SUGroupToDrawingElement if escolhidos[0]["grupo"] else su.SUComponentInstanceToDrawingElement)(escolhidos[0]["ref"].value))
+                escolhidos, forcado = so_incluidos(dentro), True
+                for c in escolhidos:
+                    c.setdefault("mat_pai", mat_pai)
+                break
+            if incluir and len(dentro) == 1:  # o item pedido está mais fundo
+                _, _, mat_pai = elem_info((su.SUGroupToDrawingElement if escolhidos[0]["grupo"] else su.SUComponentInstanceToDrawingElement)(escolhidos[0]["ref"].value))
+                dentro[0].setdefault("mat_pai", mat_pai or escolhidos[0].get("mat_pai"))
+                escolhidos = dentro
+                continue
             if len(dentro) < 2:
                 break
             grupos_d = agrupar(dentro)

@@ -20,6 +20,7 @@ _aj = os.path.join(os.path.dirname(os.path.abspath(base)), "ajustes.json")
 AJUSTES = json.load(open(_aj, encoding="utf-8")) if os.path.exists(_aj) else {}
 MAX_OBJETOS = 250          # acima disso, junta as peças por material (glTF com milhares de nós fica pesado)
 MAX_TRI_WEB = 400_000      # acima disso, simplifica a malha do GLB
+MAX_TEXTURA = 2048         # lado maior das texturas no GLB (há blocos com imagens de 8000 px)
 
 
 def srgb_linear(c):
@@ -36,6 +37,10 @@ def criar_material(m, pasta):
     if m.get("textura") and os.path.exists(os.path.join(pasta, m["textura"])):
         tex = mat.node_tree.nodes.new("ShaderNodeTexImage")
         tex.image = bpy.data.images.load(os.path.join(pasta, m["textura"]))
+        w, h = tex.image.size
+        if max(w, h) > MAX_TEXTURA:
+            f = MAX_TEXTURA / max(w, h)
+            tex.image.scale(max(1, round(w * f)), max(1, round(h * f)))
         mat.node_tree.links.new(tex.outputs["Color"], b.inputs["Base Color"])
     if m.get("alfa", 1) < 0.999:
         b.inputs["Alpha"].default_value = m["alfa"]
@@ -52,6 +57,12 @@ def montar(pasta):
         from mathutils import Euler
         R = Euler([math.radians(a) for a in rot], "XYZ").to_matrix()
         verts = [tuple(R @ Vector(v)) for v in verts]
+    # blocos fora da medida de tabela: "escala_final" aumenta/reduz por igual; "medidas_alvo" [L, P, A] em cm ajusta cada lado
+    aj = AJUSTES.get(os.path.basename(pasta), {})
+    if aj.get("escala_final") or aj.get("medidas_alvo"):
+        dim = [max(v[k] for v in verts) - min(v[k] for v in verts) for k in range(3)]
+        fat = [a / 100 / x for a, x in zip(aj["medidas_alvo"], dim)] if aj.get("medidas_alvo") else [aj["escala_final"]] * 3
+        verts = [tuple(v[k] * fat[k] for k in range(3)) for v in verts]
     mats =[criar_material(m, pasta) for m in cena_j["materiais"]]
     padrao = bpy.data.materials.new("padrao")
     pecas = cena_j["pecas"]
