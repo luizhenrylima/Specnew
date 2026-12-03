@@ -13,6 +13,9 @@ import bmesh
 import bpy
 from mathutils import Vector
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from blender_camera import fotografar  # noqa: E402
+
 args = sys.argv[sys.argv.index("--") + 1:]
 base, so = args[0], set(args[1:])
 # ajustes manuais por produto, em <pasta da marca>/ajustes.json (ex.: rotação de modelos que vieram deitados de DWG)
@@ -21,6 +24,7 @@ AJUSTES = json.load(open(_aj, encoding="utf-8")) if os.path.exists(_aj) else {}
 MAX_OBJETOS = 250          # acima disso, junta as peças por material (glTF com milhares de nós fica pesado)
 MAX_TRI_WEB = 400_000      # acima disso, simplifica a malha do GLB
 MAX_TEXTURA = 2048         # lado maior das texturas no GLB (há blocos com imagens de 8000 px)
+ANGULO_SUAVE = 35          # faces vizinhas com menos que isso entre si ficam suaves (estofados, cilindros); acima, quina viva
 
 
 def srgb_linear(c):
@@ -33,6 +37,8 @@ def criar_material(m, pasta):
     mat.use_nodes = True
     b = mat.node_tree.nodes["Principled BSDF"]
     b.inputs["Base Color"].default_value = (*[srgb_linear(c) for c in m["cor"]], 1)
+    # cor de exibição: é a que a miniatura (workbench) usa nas peças sem textura; sem isso saíam todas cinza
+    mat.diffuse_color = (*[srgb_linear(c) for c in m["cor"]], 1)
     b.inputs["Roughness"].default_value = 0.6
     if m.get("textura") and os.path.exists(os.path.join(pasta, m["textura"])):
         tex = mat.node_tree.nodes.new("ShaderNodeTexImage")
@@ -105,8 +111,9 @@ def montar(pasta):
         bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-6)
         bm.to_mesh(me)
         bm.free()
-        for p in me.polygons:
-            p.use_smooth = False
+        # superfícies curvas suaves, quinas vivas (antes era tudo chapado e os estofados mostravam os polígonos)
+        me.shade_smooth()
+        me.set_sharp_from_angle(angle=math.radians(ANGULO_SUAVE))
         ob = bpy.data.objects.new(nome[:60], me)
         bpy.context.scene.collection.objects.link(ob)
     # simplifica para a web se muito pesado (ajustes.json "max_tri" baixa o limite de um produto)
@@ -125,25 +132,7 @@ def montar(pasta):
 
 
 def previa(pasta):
-    cena = bpy.context.scene
-    cena.render.engine = "BLENDER_WORKBENCH"
-    cena.display.shading.light = "STUDIO"
-    cena.display.shading.color_type = "TEXTURE"
-    cena.render.resolution_x, cena.render.resolution_y = 420, 320
-    cena.view_settings.view_transform = "Standard"
-    obs = [o for o in cena.objects if o.type == "MESH"]
-    pts = [o.matrix_world @ Vector(c) for o in obs for c in o.bound_box]
-    lo = Vector([min(p[i] for p in pts) for i in range(3)])
-    hi = Vector([max(p[i] for p in pts) for i in range(3)])
-    centro, tam = (lo + hi) / 2, (hi - lo).length
-    cam = bpy.data.objects.new("cam", bpy.data.cameras.new("cam"))
-    cena.collection.objects.link(cam)
-    cena.camera = cam
-    cam.location = centro + Vector((1.1, -1.7, 0.8)).normalized() * tam * 1.25
-    cam.rotation_euler = (centro - cam.location).to_track_quat("-Z", "Y").to_euler()
-    cam.data.lens = 45
-    cena.render.filepath = os.path.join(pasta, "previa.png")
-    bpy.ops.render.render(write_still=True)
+    fotografar(os.path.join(pasta, "previa.png"))
 
 
 for slug in sorted(os.listdir(base)):

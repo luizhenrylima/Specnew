@@ -100,7 +100,8 @@ function geometriaComUvReal(geo: THREE.BufferGeometry, escala: THREE.Vector3) {
     });
   }
   g.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
-  g.computeVertexNormals();
+  // mantém as normais do modelo (superfícies curvas suaves); recalcular aqui deixaria toda face chapada
+  if (!g.getAttribute("normal")) g.computeVertexNormals();
   return g;
 }
 
