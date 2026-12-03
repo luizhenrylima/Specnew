@@ -24,7 +24,12 @@ export type ProdutoTela = {
   notas: string[];
   especificacoes: Especificacoes;
   arquivos: ArquivoDownload[];
+  // sofá modular: as peças que o arquiteto usa para montar a composição (só no produto da página)
+  modulos?: ModuloTela[];
 };
+
+// Peça de um sofá modular. tipo = nome na tabela ("Módulo um braço"); braco = lado do braço no modelo, visto de frente.
+export type ModuloTela = ProdutoTela & { tipo: string; braco: "esquerda" | "direita" | null; miniatura: string | null };
 
 // Linha da lista "Combinar com".
 export type ItemLista = {

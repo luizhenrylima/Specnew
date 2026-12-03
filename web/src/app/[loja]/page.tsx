@@ -19,7 +19,7 @@ export default async function PaginaLoja({ params }: Params) {
   const supabase = criarClientePublico();
   const marcas = await Promise.all(
     loja.marcas.map(async (m) => {
-      const { count } = await supabase.from("produtos").select("id", { count: "exact", head: true }).eq("marca_id", m.id);
+      const { count } = await supabase.from("produtos").select("id", { count: "exact", head: true }).eq("marca_id", m.id).is("modulo_de", null);
       return { ...m, total: count ?? 0 };
     }),
   );

@@ -6,7 +6,7 @@ import { urlPublica } from "@/lib/supabase/env";
 import type { AcabamentoLib, FamiliaMarca, ParteProduto } from "@/components/AcabamentosProduto";
 import type { Especificacoes } from "@/components/PainelOpcoes";
 import type { ArquivoDownload } from "@/components/Downloads";
-import type { ItemLista, ProdutoTela } from "@/lib/tipos";
+import type { ItemLista, ModuloTela, ProdutoTela } from "@/lib/tipos";
 import type { Loja } from "@/lib/lojas";
 
 // Regra da marca (família -> coleções) e os acabamentos das coleções usadas pelas partes deste produto.
@@ -52,19 +52,36 @@ const tamanho = (b: number) => (b > 1024 * 1024 ? `${(b / 1024 / 1024).toFixed(1
 
 const cm = (mm: number | null) => (mm == null ? "—" : (mm / 10).toLocaleString("pt-BR", { maximumFractionDigits: 1 }));
 
+const CAMPOS =
+  "id, nome, slug, linha, variante, referencia, categoria, descricao, largura_mm, profundidade_mm, altura_mm, glb_path, thumb_path, especificacoes, notas_acabamento, marca_id, modulo_de, modulo_braco, marcas(nome, slug), produto_medidas(rotulo, ordem, largura_mm, profundidade_mm, altura_mm), arquivos_download(formato, path, tamanho_bytes), produto_partes(rotulo, familias, materiais, ordem)";
+const consultarProdutos = () => criarClientePublico().from("produtos").select(CAMPOS);
+type LinhaProduto = NonNullable<Awaited<ReturnType<typeof consultarProdutos>>["data"]>[number];
+
 // Tudo que a página de um produto mostra. Com loja, só devolve produto das marcas dela.
+// Módulo de sofá não tem página própria: aparece dentro da página do sofá.
 export const buscarProduto = cache(async (slug: string, loja?: Loja): Promise<ProdutoTela | null> => {
   if (loja && !loja.marcas.length) return null;
-  let consulta = criarClientePublico()
-    .from("produtos")
-    .select(
-      "nome, slug, linha, variante, referencia, categoria, descricao, largura_mm, profundidade_mm, altura_mm, glb_path, especificacoes, notas_acabamento, marca_id, marcas(nome, slug), produto_medidas(rotulo, ordem, largura_mm, profundidade_mm, altura_mm), arquivos_download(formato, path, tamanho_bytes), produto_partes(rotulo, familias, materiais, ordem)"
-    )
-    .eq("slug", slug);
+  let consulta = consultarProdutos().eq("slug", slug).is("modulo_de", null);
   if (loja) consulta = consulta.in("marca_id", loja.marcas.map((m) => m.id));
   const { data: p } = await consulta.maybeSingle();
   if (!p) return null;
+  const tela = montarTela(p, await buscarAcabamentos(p.marca_id, (p.produto_partes as ParteProduto[]) ?? []));
+  const { data: filhos } = await consultarProdutos().eq("modulo_de", p.id).order("modulo_ordem");
+  if (filhos?.length) {
+    // os módulos usam os acabamentos escolhidos no sofá: não precisam da cartela própria
+    const semCartela = { familias: [], acabamentos: [] };
+    tela.modulos = filhos.map((f): ModuloTela => {
+      const m = montarTela(f, semCartela);
+      const prefixo = `${p.nome} – `;
+      return { ...m, tipo: m.nome.startsWith(prefixo) ? m.nome.slice(prefixo.length) : m.nome,
+        braco: (f.modulo_braco as ModuloTela["braco"]) ?? null, miniatura: urlPublica(f.thumb_path) };
+    });
+  }
+  return tela;
+});
 
+function montarTela(p: LinhaProduto, dados: Awaited<ReturnType<typeof buscarAcabamentos>>): ProdutoTela {
+  const slug = p.slug;
   const marca = p.marcas as unknown as { nome: string; slug: string } | null;
   type LinhaMedida = { rotulo: string; ordem: number; largura_mm: number | null; profundidade_mm: number | null; altura_mm: number | null };
   const medidas = [...((p.produto_medidas as LinhaMedida[]) ?? [])].sort((a, b) => a.ordem - b.ordem);
@@ -76,7 +93,6 @@ export const buscarProduto = cache(async (slug: string, loja?: Loja): Promise<Pr
   let h = 0;
   for (let i = 0; i < assinatura.length; i++) h = (h * 31 + assinatura.charCodeAt(i)) | 0;
   const glb = p.glb_path ? `${urlPublica(p.glb_path)}?v=${(h >>> 0).toString(36)}` : urlPublica(p.glb_path);
-  const dados = await buscarAcabamentos(p.marca_id, partes);
 
   const arquivos: ArquivoDownload[] = FORMATOS.map((f) => {
     const arq = gerados.find((d) => d.formato === f.formato);
@@ -99,7 +115,7 @@ export const buscarProduto = cache(async (slug: string, loja?: Loja): Promise<Pr
     especificacoes: (p.especificacoes ?? {}) as Especificacoes,
     arquivos,
   };
-});
+}
 
 // Todos os produtos publicados das marcas da loja, para o arquivo de links.
 export async function listarProdutos(loja: Loja) {
@@ -111,6 +127,7 @@ export async function listarProdutos(loja: Loja) {
       .from("produtos")
       .select("slug, nome, categoria, referencia, marca_id")
       .in("marca_id", [...marcaDe.keys()])
+      .is("modulo_de", null)
       .order("slug")
       .range(de, de + 999);
     if (error) throw new Error(error.message);
@@ -131,6 +148,7 @@ export async function listarItens(loja: Loja): Promise<ItemLista[]> {
       .from("produtos")
       .select("slug, nome, categoria, marca_id, largura_mm, profundidade_mm, altura_mm, thumb_path")
       .in("marca_id", [...marcaDe.keys()])
+      .is("modulo_de", null)
       .not("glb_path", "is", null)
       .order("nome").order("slug")
       .range(de, de + 999);

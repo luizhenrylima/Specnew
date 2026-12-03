@@ -7,6 +7,9 @@
 #  - descarta câmeras, itens ocultos, piso/fundo (> 6 m) e adereços que se repetem em arquivos de outros produtos;
 #  - se o mesmo componente aparece em vários tamanhos, usa um (o do meio) e guarda os outros como medidas disponíveis;
 #  - se sobram peças diferentes, junta (produto montado em partes), a não ser que estejam longe umas das outras.
+#
+# ITENS=1: só para conferência — grava cada item do topo da cena separado (<arquivo>__NN), sem escolher o produto
+# (até 16 itens; ITENS=<n> grava até n).
 import ctypes as C
 import json
 import math
@@ -23,11 +26,13 @@ pasta, saida, sdk = sys.argv[1:4]
 so = set(sys.argv[4:])
 # ajustes manuais por produto (<pasta da marca>/ajustes.json): "excluir" = nomes de componentes/grupos do topo que
 # não fazem parte do produto (ex.: mesas de cabeceira de composição ao lado da cama)
-#  "incluir"     só estes itens (nome do componente/grupo, ou as 3 medidas em cm quando o nome se repete), em qualquer nível
+#  "incluir"     só estes itens (nome do componente/grupo, ou as 3 medidas em cm quando o nome se repete, ou
+#                {"lo": [x, y, z]} = canto do item na cena em cm, quando nome e medidas se repetem), em qualquer nível
 #  "escala"      fator para modelos salvos na unidade errada (mm lidos como cm, polegadas...)
 #  "sem_planos"  ignora painéis de fundo da cena (um plano em pé, sem espessura, com mais de 1 m nos dois lados)
 #  a chave "*" vale para todos os produtos da marca
-_aj = os.path.join(os.path.dirname(os.path.abspath(pasta)), "ajustes.json")
+# (variável AJUSTES=<arquivo> quando os .skp estão fora da pasta da marca)
+_aj = os.environ.get("AJUSTES") or os.path.join(os.path.dirname(os.path.abspath(pasta)), "ajustes.json")
 AJUSTES = json.load(open(_aj, encoding="utf-8")) if os.path.exists(_aj) else {}
 su = s.carregar(sdk)
 for f in ("SUGroupToDrawingElement", "SUComponentInstanceToDrawingElement", "SUFaceToDrawingElement"):
@@ -429,6 +434,15 @@ def escolher(cands, pal):
     return escolhidos, tamanhos, avisos
 
 
+def coletar_itens(col, itens):
+    for c in itens:
+        if c.get("faces"):
+            coletar(col, c["ents"], c["t"], c.get("mat_pai"), "soltas", 1_500_000, so_faces=c["faces"])
+            continue
+        _, _, mat = elem_info((su.SUGroupToDrawingElement if c["grupo"] else su.SUComponentInstanceToDrawingElement)(c["ref"].value))
+        coletar(col, c["ents"], c["t"], mat or c.get("mat_pai"), f"{norm_def(c['def'])}#{c['ref'].value % 100000}", 1_500_000)
+
+
 for arq in arquivos:
     slug = arq[:-4]
     destino = os.path.join(saida, slug)
@@ -446,7 +460,13 @@ for arq in arquivos:
         raiz_t = [fe, 0, 0, 0, 0, fe, 0, 0, 0, 0, fe, 0, 0, 0, 0, 1]
 
         def incluido(c):
-            return any(i == c["def"] if isinstance(i, str) else all(abs(a - b) <= 0.6 for a, b in zip(i, c["dims"])) for i in incluir)
+            def bate(i):
+                if isinstance(i, str):
+                    return i == c["def"]
+                if isinstance(i, dict):  # {"lo": [x, y, z]}: canto do item na cena (cm), como ITENS=1 mostra
+                    return all(abs(a - b) <= 1.5 for a, b in zip(i["lo"], c["lo"]))
+                return all(abs(a - b) <= 0.6 for a, b in zip(i, c["dims"]))
+            return any(bate(i) for i in incluir)
 
         def so_incluidos(lst):
             sel = [c for c in lst if incluido(c)]
@@ -454,6 +474,23 @@ for arq in arquivos:
 
         cands = [c for c in candidatos(itens_topo(raiz, raiz_t), palavras(slug), planos) if c["def"] not in excluir]
         cands = so_incluidos(cands)
+        if os.environ.get("ITENS"):
+            # conferência: grava cada item do topo da cena separado (<slug>__NN, da esquerda para a direita),
+            # para ver o que há num arquivo com vários produtos ou tamanhos lado a lado
+            lst = sorted((c for c in cands if max(c["dims"]) >= 15 and not humano(c)), key=lambda c: (round(c["lo"][0] / 5), c["lo"][1]))
+            maximo = max(16, int(os.environ["ITENS"]) if os.environ["ITENS"].isdigit() else 0)
+            for k, c in enumerate(lst[:maximo]):
+                d2 = os.path.join(saida, f"{slug}__{k:02d}")
+                os.makedirs(d2, exist_ok=True)
+                col = Coletor(d2)
+                coletar_itens(col, [c])
+                meta = {"slug": f"{slug}__{k:02d}", "def": c["def"], "lo": [round(x, 1) for x in c["lo"]],
+                        "medidas_cm": [round(x, 1) for x in c["dims"]], "triangulos": len(col.tris)}
+                json.dump({"vertices": col.verts, "triangulos": col.tris, "materiais": col.mats, "pecas": col.pecas, "meta": meta},
+                          open(os.path.join(d2, "cena.json"), "w", encoding="utf-8"))
+            print(f"ITENS {slug} {min(len(lst), maximo)} de {len(lst)}", flush=True)
+            os.rmdir(destino) if not os.listdir(destino) else None
+            continue
         avisos = [f"componente com caixa enorme aceito pelo nome: {c['def']}" for c in cands if c.get("caixa_grande")]
         pal = palavras(slug)
         forcado = bool(incluir) and any(incluido(c) for c in cands)
@@ -489,12 +526,7 @@ for arq in arquivos:
             tamanhos = tamanhos or tam2
             avisos += ["escolha feita dentro do grupo principal"] + av
         col = Coletor(destino)
-        for c in escolhidos:
-            if c.get("faces"):
-                coletar(col, c["ents"], c["t"], c.get("mat_pai"), "soltas", 1_500_000, so_faces=c["faces"])
-                continue
-            _, _, mat = elem_info((su.SUGroupToDrawingElement if c["grupo"] else su.SUComponentInstanceToDrawingElement)(c["ref"].value))
-            coletar(col, c["ents"], c["t"], mat or c.get("mat_pai"), f"{norm_def(c['def'])}#{c['ref'].value % 100000}", 1_500_000)
+        coletar_itens(col, escolhidos)
         lo = [min(v[k] for v in col.verts) for k in range(3)]
         hi = [max(v[k] for v in col.verts) for k in range(3)]
         meta = {

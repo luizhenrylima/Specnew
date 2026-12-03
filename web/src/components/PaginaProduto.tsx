@@ -36,8 +36,8 @@ export default function PaginaProduto({ produto: p, loja }: { produto: ProdutoTe
       {/* A página é embutida no site da loja: sem cabeçalho, sem logo fixo e sem links para outras páginas.
           A marca Specifica aparece só na tela de carregamento. */}
       <TelaCarregamento esperar3d={!!p.glb} />
-      {loja ? (
-        <Composicao loja={loja} principal={{ slug: p.slug, nome: p.nome, categoria: p.categoria }}>{tela}</Composicao>
+      {loja || p.modulos?.length ? (
+        <Composicao loja={loja} principal={{ slug: p.slug, nome: p.nome, categoria: p.categoria }} modulos={p.modulos}>{tela}</Composicao>
       ) : (
         tela
       )}

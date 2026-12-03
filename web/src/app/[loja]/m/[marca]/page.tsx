@@ -27,6 +27,7 @@ export default async function PaginaMarcaLoja(p: Params) {
     .from("produtos")
     .select("nome, slug, referencia, categoria, largura_mm, profundidade_mm, altura_mm")
     .eq("marca_id", marca.id)
+    .is("modulo_de", null)
     .order("categoria")
     .order("nome");
 

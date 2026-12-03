@@ -4,7 +4,9 @@ import { createClient } from "@supabase/supabase-js";
 import { SUPABASE_ANON_KEY, SUPABASE_URL } from "./env";
 
 // Leitura pública (respeita RLS: só o que está publicado).
+// Só no servidor de desenvolvimento com VER_RASCUNHOS=1 lê também os rascunhos, para conferir uma marca antes de publicar.
 export function criarClientePublico() {
+  if (process.env.NODE_ENV === "development" && process.env.VER_RASCUNHOS === "1") return criarClienteAdmin();
   return createClient(SUPABASE_URL!, SUPABASE_ANON_KEY!, {
     auth: { persistSession: false },
   });

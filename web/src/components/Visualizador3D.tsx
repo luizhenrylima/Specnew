@@ -8,10 +8,10 @@ import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment
 import { CSS2DRenderer, CSS2DObject } from "three/examples/jsm/renderers/CSS2DRenderer.js";
 import { posicaoInicial, type Posicao } from "@/lib/posicionamento";
 import { esticar } from "@/lib/esticar";
-import { EIXOS, cmDe } from "@/lib/medidas";
-import type { OpcaoMedida } from "@/lib/tipos";
+import { EIXOS, cmDe, esticavel, indiceBase } from "@/lib/medidas";
+import type { ModuloTela, OpcaoMedida, ProdutoTela } from "@/lib/tipos";
 import { useConfigurador, type AcabamentoVisual } from "./Configurador";
-import { MAX_UNIDADES, useComposicao } from "./Composicao";
+import { MAX_UNIDADES, useComposicao, type Unidade } from "./Composicao";
 import { EVENTO_3D_PRONTO } from "./TelaCarregamento";
 
 type Props = {
@@ -25,12 +25,14 @@ type Malha = { malha: THREE.Mesh; original: THREE.Material; base: THREE.BufferGe
 // raiz: centro do produto no piso (posição e giro mexem nela). malhas: material original do GLB -> malhas que o usam.
 // tam: tamanho atual (muda ao esticar); tamBase: o do GLB; medida: rótulo da medida aplicada ("" = a do modelo).
 type Modelo = { raiz: THREE.Group; malhas: Map<string, Malha[]>; tam: THREE.Vector3; tamBase: THREE.Vector3; medida: string };
-type Extra = Modelo & { uid: string; slug: string; aro: THREE.LineLoop };
+// modulo: peça do sofá modular da página (encaixa nas outras, gira de 90 em 90°, pode ser espelhada)
+type Extra = Modelo & { uid: string; slug: string; aro: THREE.LineLoop; modulo: boolean };
 type Palco = {
   cena: THREE.Scene; camera: THREE.PerspectiveCamera; controles: OrbitControls; dom: HTMLElement;
   principal: Modelo; extras: Map<string, Extra>; pedidos: Set<string>;
   caixa: () => THREE.Box3; ajustar: () => void; enquadrar: (manterDirecao?: boolean) => void;
   redimensionado: (escolha: OpcaoMedida | null) => void;
+  recotar: () => void;
 };
 type Mm = { largura?: number | null; profundidade?: number | null; altura?: number | null };
 
@@ -137,6 +139,40 @@ function contorno(tam: THREE.Vector3) {
   return aro;
 }
 
+// Caixa da peça na cena, sem o contorno do piso (o modelo é o primeiro filho da raiz).
+function caixaDe(m: Modelo) {
+  m.raiz.updateMatrixWorld(true);
+  return new THREE.Box3().setFromObject(m.raiz.children[0]);
+}
+function caixaDosModulos(extras: Iterable<Extra>) {
+  const b = new THREE.Box3();
+  for (const e of extras) if (e.modulo) b.union(caixaDe(e));
+  return b;
+}
+
+// Encosta o módulo arrastado no vizinho mais perto (até 12 cm) e alinha as costas (ou a frente) dos dois.
+const PERTO = 0.12;
+function encaixar(m: Extra, outros: Extra[]) {
+  let b = caixaDe(m);
+  let melhor: { d: number; eixo: "x" | "z"; v: number; c: THREE.Box3 } | null = null;
+  for (const o of outros) {
+    const c = caixaDe(o);
+    const cruza = (e: "x" | "z") => Math.min(b.max[e], c.max[e]) - Math.max(b.min[e], c.min[e]) > 0.05;
+    for (const [eixo, outro] of [["x", "z"], ["z", "x"]] as const) {
+      if (!cruza(outro)) continue;
+      for (const v of [c.max[eixo] - b.min[eixo], c.min[eixo] - b.max[eixo]]) {
+        if (Math.abs(v) < PERTO && (!melhor || Math.abs(v) < melhor.d)) melhor = { d: Math.abs(v), eixo, v, c };
+      }
+    }
+  }
+  if (!melhor) return;
+  m.raiz.position[melhor.eixo] += melhor.v;
+  b = caixaDe(m);
+  const outro = melhor.eixo === "x" ? "z" : "x";
+  const al = [melhor.c.min[outro] - b.min[outro], melhor.c.max[outro] - b.max[outro]].sort((p, q) => Math.abs(p) - Math.abs(q))[0];
+  if (Math.abs(al) < PERTO) m.raiz.position[outro] += al;
+}
+
 const posicao = (m: Modelo): Posicao => ({
   x: m.raiz.position.x, z: m.raiz.position.z, giro: ((Math.round(THREE.MathUtils.radToDeg(m.raiz.rotation.y)) % 360) + 360) % 360,
 });
@@ -208,7 +244,8 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
 
         // Caixa de tudo que está na cena (produto da página e itens combinados).
         const caixaTotal = () => {
-          const b = box.clone();
+          // com módulos na cena, o sofá da página fica escondido e não conta
+          const b = principal.raiz.visible ? box.clone() : new THREE.Box3();
           for (const e of extras.values()) b.union(new THREE.Box3().setFromObject(e.raiz));
           return b;
         };
@@ -235,7 +272,9 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
 
         // Cotas: largura, profundidade e altura, com a medida escolhida (ou a do cadastro).
         const mat = new THREE.LineBasicMaterial({ color: 0x3a3a3c, transparent: true, opacity: 0.55 });
+        let escolhaAtual: OpcaoMedida | null = null;
         const desenharCotas = (escolha: OpcaoMedida | null) => {
+          escolhaAtual = escolha;
           const antigo = cotasRef.current;
           if (antigo) {
             cena.remove(antigo);
@@ -244,8 +283,14 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
               else if (o instanceof THREE.Line) o.geometry.dispose();
             });
           }
-          const ref = medidasDoModelo(principal.tamBase, medidasMm);
-          const L = escolha?.largura ?? ref.L, P = escolha?.profundidade ?? ref.P, A = escolha?.altura ?? ref.A;
+          // sofá montado: cotas do conjunto de módulos (caixa do 3D, arredondada ao centímetro)
+          const bm = caixaDosModulos(extras.values()), montado = !bm.isEmpty();
+          const tm = bm.getSize(new THREE.Vector3()).multiplyScalar(1000);
+          const ref = montado ? { L: tm.x, P: tm.z, A: tm.y, troca: false } : medidasDoModelo(principal.tamBase, medidasMm);
+          const arred = (v: number) => (montado ? Math.round(v / 10) * 10 : v);
+          const L = arred(escolha && !montado ? escolha.largura ?? ref.L : ref.L);
+          const P = arred(escolha && !montado ? escolha.profundidade ?? ref.P : ref.P);
+          const A = arred(escolha && !montado ? escolha.altura ?? ref.A : ref.A);
           const g = new THREE.Group();
           g.visible = mostrarCotasRef.current;
           const off = raio * 0.08;
@@ -258,7 +303,7 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
             r.position.copy(a.clone().add(b).multiplyScalar(0.5));
             g.add(r);
           };
-          const { min, max } = box;
+          const { min, max } = montado ? bm : box;
           linha(new THREE.Vector3(min.x, 0, max.z + off), new THREE.Vector3(max.x, 0, max.z + off), fmt(ref.troca ? P : L));
           linha(new THREE.Vector3(max.x + off, 0, min.z), new THREE.Vector3(max.x + off, 0, max.z), fmt(ref.troca ? L : P));
           linha(new THREE.Vector3(max.x + off, 0, max.z + off), new THREE.Vector3(max.x + off, max.y, max.z + off), fmt(A));
@@ -270,7 +315,9 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
         const enquadrar = (manterDirecao = false) => {
           const b = caixaTotal(), t = b.getSize(new THREE.Vector3()), c = b.getCenter(new THREE.Vector3());
           const r = t.length() / 2;
-          const dist = r / Math.sin(THREE.MathUtils.degToRad(camera.fov / 2)) * 1.1;
+          // cabe na altura e na largura do palco (no celular e com sofá montado, a largura é o que aperta)
+          const meio = Math.min(THREE.MathUtils.degToRad(camera.fov / 2), Math.atan(Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * camera.aspect));
+          const dist = r / Math.sin(meio) * 1.1;
           const dir = manterDirecao
             ? camera.position.clone().sub(controles.target).normalize()
             : new THREE.Vector3(0.9, 0.6, 1.3).normalize();
@@ -290,7 +337,8 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
           ajustar();
           enquadrar(true);
         };
-        palcoRef.current = { cena, camera, controles, dom: renderer.domElement, principal, extras, pedidos: new Set(), caixa: caixaTotal, ajustar, enquadrar, redimensionado };
+        const recotar = () => desenharCotas(escolhaAtual);
+        palcoRef.current = { cena, camera, controles, dom: renderer.domElement, principal, extras, pedidos: new Set(), caixa: caixaTotal, ajustar, enquadrar, redimensionado, recotar };
         setEstado("pronto");
         // espera o primeiro quadro desenhado antes de tirar a tela de carregamento
         requestAnimationFrame(() => requestAnimationFrame(() => window.dispatchEvent(new Event(EVENTO_3D_PRONTO))));
@@ -316,7 +364,7 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
       if (!palco || !c || !palco.extras.size || !e.isPrimary || e.button !== 0) return;
       apontar(e);
       const lista = [...palco.extras.values()];
-      const alvo = raio3d.intersectObjects([palco.principal.raiz, ...lista.map((x) => x.raiz)], true)[0];
+      const alvo = raio3d.intersectObjects([...(palco.principal.raiz.visible ? [palco.principal.raiz] : []), ...lista.map((x) => x.raiz)], true)[0];
       if (!alvo) return;
       const extra = lista.find((x) => { let o: THREE.Object3D | null = alvo.object; while (o && o !== x.raiz) o = o.parent; return !!o; });
       if (!extra) return;
@@ -334,6 +382,10 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
       const limite = Math.max(6, (palcoRef.current?.principal.tam.length() ?? 0) * 3); // não deixa sumir no horizonte
       arraste.extra.raiz.position.x = THREE.MathUtils.clamp(ponto.x + arraste.folga.x, -limite, limite);
       arraste.extra.raiz.position.z = THREE.MathUtils.clamp(ponto.z + arraste.folga.z, -limite, limite);
+      if (arraste.extra.modulo) {
+        const extra = arraste.extra;
+        encaixar(extra, [...(palcoRef.current?.extras.values() ?? [])].filter((x) => x !== extra && x.modulo));
+      }
       arraste.moveu = true;
     };
     const soltar = () => {
@@ -342,6 +394,7 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
       if (arraste.moveu) {
         compRef.current?.posicionar(arraste.extra.uid, posicao(arraste.extra));
         palcoRef.current?.ajustar();
+        if (arraste.extra.modulo) palcoRef.current?.recotar();
       }
       arraste = null;
     };
@@ -391,6 +444,10 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
   const medidasExtras = comp?.medidas;
   const produtosRef = useRef(comp?.produtos);
   produtosRef.current = comp?.produtos;
+  const unidadesRef = useRef(comp?.unidades);
+  unidadesRef.current = comp?.unidades;
+  // muda quando a largura de algum módulo muda (e só nessa hora)
+  const unidadesMedidas = (comp?.unidades ?? []).map((u) => `${u.uid}:${u.medida?.rotulo ?? ""}`).join("|");
   useEffect(() => {
     const palco = palcoRef.current;
     if (estado !== "pronto" || !palco) return;
@@ -402,19 +459,51 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
       palco.redimensionado(medidaPrincipal);
       mudou = true;
     }
+    let modulosMudaram = false;
     for (const e of palco.extras.values()) {
-      const escolha = medidasExtras?.[e.slug] ?? null;
+      const u = unidadesRef.current?.find((x) => x.uid === e.uid);
+      const escolha = (e.modulo ? u?.medida : medidasExtras?.[e.slug]) ?? null;
       if (e.medida === (escolha?.rotulo ?? "")) continue;
       e.medida = escolha?.rotulo ?? "";
+      const antes = caixaDe(e);
       redimensionar(e, deltaDaMedida(e.tamBase, produtosRef.current?.[e.slug]?.medidasMm, escolha));
       e.aro.geometry.dispose();
       e.aro.geometry = pontosContorno(e.tam);
+      if (e.modulo) {
+        // a peça cresce para um lado só: a lateral esquerda e as costas ficam onde estavam (girada, o lado
+        // correspondente) e as vizinhas da mesma fileira, do lado que cresceu, andam junto
+        const depois = caixaDe(e);
+        const lado = (v: THREE.Vector3) => {
+          v.applyQuaternion(e.raiz.quaternion);
+          return Math.abs(v.x) > 0.5 ? (["x", v.x > 0 ? 1 : -1] as const) : (["z", v.z > 0 ? 1 : -1] as const);
+        };
+        const [eL, sL] = lado(new THREE.Vector3(1, 0, 0)), [eP, sP] = lado(new THREE.Vector3(0, 0, 1));
+        const fixar = (eixo: "x" | "z", sinal: number) => {
+          e.raiz.position[eixo] += sinal > 0 ? antes.min[eixo] - depois.min[eixo] : antes.max[eixo] - depois.max[eixo];
+        };
+        fixar(eL, sL);
+        fixar(eP, sP);
+        const cresceu = depois.max[eL] - depois.min[eL] - (antes.max[eL] - antes.min[eL]);
+        for (const o of palco.extras.values()) {
+          if (o === e || !o.modulo || Math.abs(cresceu) < 1e-4) continue;
+          const c = caixaDe(o);
+          const mesmaFileira = Math.min(c.max[eP], antes.max[eP]) - Math.max(c.min[eP], antes.min[eP]) > 0.05;
+          const depoisDela = sL > 0 ? c.min[eL] >= antes.max[eL] - 0.02 : c.max[eL] <= antes.min[eL] + 0.02;
+          if (mesmaFileira && depoisDela) {
+            o.raiz.position[eL] += sL * cresceu;
+            compRef.current?.posicionar(o.uid, posicao(o));
+          }
+        }
+        compRef.current?.posicionar(e.uid, posicao(e));
+        modulosMudaram = true;
+      }
       palco.ajustar();
       mudou = true;
     }
+    if (modulosMudaram) palco.recotar();
     // os acabamentos são refeitos sobre a geometria nova
     if (mudou) setVersao((v) => v + 1);
-  }, [medidaPrincipal, medidasExtras, estado, versao, medidasMm]);
+  }, [medidaPrincipal, medidasExtras, estado, versao, medidasMm, unidadesMedidas]);
 
   // Modelos repetidos (ex.: seis cadeiras iguais) são baixados uma vez só; cada cópia divide geometria e texturas.
   const carregarGlb = useCallback((u: string) => {
@@ -440,6 +529,12 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
       palco.extras.delete(uid);
       mudou = true;
     }
+    // sofá modular: com algum módulo na cena, o sofá da página sai e as cotas passam a ser do conjunto
+    const comModulos = [...palco.extras.values()].some((e) => e.modulo);
+    if (palco.principal.raiz.visible === comModulos) {
+      palco.principal.raiz.visible = !comModulos;
+      mudou = true;
+    }
     for (const u of unidades) {
       const e = palco.extras.get(u.uid);
       if (e) {
@@ -447,6 +542,8 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
           e.raiz.position.set(u.pos.x, 0, u.pos.z);
           e.raiz.rotation.y = THREE.MathUtils.degToRad(u.pos.giro);
         }
+        const sx = u.espelho ? -1 : 1;
+        if (e.raiz.scale.x !== sx) e.raiz.scale.x = sx;
         continue;
       }
       const produto = produtos[u.slug], chave = `${u.uid}:${u.slug}`;
@@ -462,17 +559,23 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
           const m = montarModelo(original.clone(true));
           const aro = contorno(m.tam);
           m.raiz.add(aro);
-          const pos = atual.pos ?? posicaoInicial(
+          const modulo = !!compRef.current?.ehModulo(u.slug);
+          // módulo novo: à direita dos que já estão, com as costas alinhadas
+          const mods = caixaDosModulos(palco.extras.values());
+          const pos = atual.pos ?? (modulo ? (mods.isEmpty() ? { x: 0, z: 0, giro: 0 } : { x: mods.max.x + m.tam.x / 2, z: mods.min.z + m.tam.z / 2, giro: 0 }) : posicaoInicial(
             { categoria: compRef.current!.principal.categoria, x: palco.principal.tam.x, z: palco.principal.tam.z },
             { categoria: produto.categoria, x: m.tam.x, z: m.tam.z },
             [...palco.extras.values()].map(posicao),
             palco.caixa().max.x,
-          );
+          ));
           m.raiz.position.set(pos.x, 0, pos.z);
           m.raiz.rotation.y = THREE.MathUtils.degToRad(pos.giro);
+          if (atual.espelho) m.raiz.scale.x = -1;
           palco.cena.add(m.raiz);
-          palco.extras.set(u.uid, { ...m, aro, uid: u.uid, slug: u.slug });
+          palco.extras.set(u.uid, { ...m, aro, uid: u.uid, slug: u.slug, modulo });
+          if (modulo && palco.principal.raiz.visible) palco.principal.raiz.visible = false;
           palco.ajustar();
+          if (modulo) palco.recotar();
           if (!atual.pos) {
             palco.enquadrar(true);
             compRef.current!.posicionar(u.uid, pos);
@@ -489,7 +592,10 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
           setCarregandoItens((l) => l.filter((x) => x !== chave));
         });
     }
-    if (mudou) palco.ajustar();
+    if (mudou) {
+      palco.ajustar();
+      palco.recotar();
+    }
   }, [unidades, produtos, estado, carregarGlb]);
 
   const selecionada = comp?.selecionada ?? null;
@@ -499,6 +605,7 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
 
   // Aplica os acabamentos escolhidos: troca o material das malhas de cada parte; sem escolha, volta ao original.
   const porMaterial = config?.porMaterial;
+  const escolhas = config?.escolhas;
   const materiais = comp?.materiais;
   useEffect(() => {
     const palco = palcoRef.current;
@@ -560,9 +667,17 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
         }
       }
     };
+    const doSofa = (slug: string) => {
+      const partes = produtos?.[slug]?.partes ?? [];
+      const m: Record<string, AcabamentoVisual> = {};
+      for (const e of Object.values(escolhas ?? {}).sort((a, b) => a.ordem - b.ordem)) {
+        for (const p of partes) if (p.rotulo === e.parte) for (const mat of p.materiais ?? []) m[mat] = e.acabamento;
+      }
+      return m;
+    };
     aplicar(palco.principal, porMaterial);
-    for (const e of palco.extras.values()) aplicar(e, materiais?.[e.slug]);
-  }, [porMaterial, materiais, estado, versao]);
+    for (const e of palco.extras.values()) aplicar(e, e.modulo ? doSofa(e.slug) : materiais?.[e.slug]);
+  }, [porMaterial, materiais, escolhas, produtos, estado, versao]);
 
   const botao = (ativo = false) =>
     `inline-flex items-center gap-2 whitespace-nowrap rounded-full px-3 py-2 text-xs font-medium transition sm:px-4 ${
@@ -589,7 +704,15 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
       )}
 
       {/* Item combinado selecionado: girar, repetir, trocar e tirar da cena. */}
-      {estado === "pronto" && comp && unidade && item && (
+      {estado === "pronto" && comp && unidade && item && comp.ehModulo(unidade.slug) && (
+        <BarraModulo
+          item={item}
+          unidade={unidade}
+          cheio={cheio}
+          botao={botao}
+        />
+      )}
+      {estado === "pronto" && comp && unidade && item && !comp.ehModulo(unidade.slug) && (
         <div className="absolute inset-x-0 top-3 flex justify-center px-3 sm:top-5">
           <div className="max-w-full rounded-3xl bg-white/95 px-4 py-2.5 shadow-[0_2px_16px_rgba(0,0,0,0.08)] backdrop-blur">
             <div className="flex items-center justify-between gap-4">
@@ -643,7 +766,7 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
               <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden><path d="M2 5V2h3M9 2h3v3M12 9v3H9M5 12H2V9" /><circle cx="7" cy="7" r="1.5" /></svg>
               Centralizar
             </button>
-            {comp && (
+            {comp?.loja && (
               <button onClick={() => comp.abrirLista()} disabled={cheio} className={`${botao()} disabled:opacity-40`}>
                 <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden><path d="M7 2v10M2 7h10" /></svg>
                 Combinar
@@ -663,6 +786,63 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
           {unidades?.length ? "Arraste um item para mover · o fundo para girar" : "Arraste para girar · role para aproximar"}
         </p>
       )}
+    </div>
+  );
+}
+
+// Módulo selecionado: largura da tabela, braço do outro lado, girar de 90 em 90°, repetir e tirar.
+function BarraModulo({ item, unidade, cheio, botao }: {
+  item: ProdutoTela; unidade: Unidade; cheio: boolean; botao: (ativo?: boolean) => string;
+}) {
+  const comp = useComposicao()!;
+  const base = indiceBase(item.medidasDisponiveis, item.medidasMm);
+  const opcoes = item.medidasDisponiveis.filter((o, i) => i === base || esticavel(o, item.medidasMm));
+  const atual = unidade.medida;
+  const mostrada = EIXOS.map((e) => (atual?.[e] != null ? cmDe(atual[e]!) : item.medidasCm[e])).join(" × ");
+  const tipo = (item as ModuloTela).tipo ?? item.nome;
+  const pequeno = `${botao()} !px-2 !py-1.5 sm:!px-3 disabled:opacity-40`;
+  return (
+    <div className="absolute inset-x-0 top-3 flex justify-center px-3 sm:top-5">
+      <div className="max-w-full rounded-3xl bg-white/95 px-4 py-2.5 shadow-[0_2px_16px_rgba(0,0,0,0.08)] backdrop-blur">
+        <div className="flex items-center justify-between gap-4">
+          <p className="min-w-0 truncate text-xs font-medium text-tinta">
+            {tipo}
+            <span className="font-light text-pedra"> · {mostrada} cm</span>
+          </p>
+          <button onClick={() => comp.selecionar(null)} aria-label="Concluir ajuste" className="shrink-0 text-xs font-medium text-cobre">Pronto</button>
+        </div>
+        {opcoes.length > 1 && (
+          <div className="mt-1.5 flex max-w-[calc(100vw-3rem)] gap-1 overflow-x-auto [scrollbar-width:none]" role="group" aria-label="Largura">
+            {opcoes.map((o) => {
+              const ehBase = item.medidasDisponiveis.indexOf(o) === base;
+              const ativo = ehBase ? !atual : atual?.rotulo === o.rotulo;
+              return (
+                <button
+                  key={o.rotulo}
+                  onClick={() => comp.medirUnidade(unidade.uid, ehBase ? null : o)}
+                  aria-pressed={ativo}
+                  className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] transition ${ativo ? "bg-grafite text-white" : "bg-nevoa text-grafite hover:bg-[#e4e4e4]"}`}
+                >
+                  {o.largura != null ? cmDe(o.largura) : o.rotulo.toLowerCase()}
+                  {o.profundidade != null && opcoes.some((x) => x.profundidade !== o.profundidade) ? ` × ${cmDe(o.profundidade)}` : ""}
+                </button>
+              );
+            })}
+          </div>
+        )}
+        <div className="mt-1.5 flex flex-wrap items-center gap-x-1 gap-y-1">
+          <button onClick={() => comp.espelhar(unidade.uid)} aria-pressed={!!unidade.espelho} className={pequeno}>Espelhar</button>
+          <button
+            onClick={() => unidade.pos && comp.posicionar(unidade.uid, { ...unidade.pos, giro: (unidade.pos.giro + 90) % 360 })}
+            disabled={!unidade.pos}
+            className={pequeno}
+          >
+            Girar 90°
+          </button>
+          <button onClick={() => comp.duplicar(unidade.uid)} disabled={cheio || !unidade.pos} className={pequeno}>Duplicar</button>
+          <button onClick={() => comp.remover(unidade.uid)} className={pequeno}>Remover</button>
+        </div>
+      </div>
     </div>
   );
 }

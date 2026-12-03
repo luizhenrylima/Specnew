@@ -8,6 +8,9 @@
 //
 // Uso (dentro de web/): node scripts/importar-skp-marca.mjs ../amostras/essenza "Essenza" essenza [site] [--rascunho]
 //   --rascunho  entra sem aparecer no site (publique depois, com ficha, peças e downloads prontos)
+//   --so=<slug>[,<slug>]  só estes produtos; "sofa-*" = os que começam com "sofa-"
+// Módulo de sofá modular ("modulo": { de, ordem, braco } no arquivos.json) fica ligado ao sofá da linha (modulo_de):
+// o sofá precisa vir antes na lista (ou já estar cadastrado).
 import fs from "node:fs";
 import path from "node:path";
 import { createClient } from "@supabase/supabase-js";
@@ -21,7 +24,9 @@ const env = Object.fromEntries(
 );
 const sb = createClient(env.NEXT_PUBLIC_SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, { auth: { persistSession: false } });
 
-const arquivos = JSON.parse(fs.readFileSync(path.join(pasta, "arquivos.json"), "utf8"));
+const so = process.argv.find((a) => a.startsWith("--so="))?.slice(5).split(",").filter(Boolean);
+const arquivos = JSON.parse(fs.readFileSync(path.join(pasta, "arquivos.json"), "utf8"))
+  .filter((a) => !so || so.some((p) => (p.endsWith("*") ? a.slug.startsWith(p.slice(0, -1)) : a.slug === p)));
 const descArq = path.join(pasta, "descricoes.json");
 const descricoes = fs.existsSync(descArq) ? JSON.parse(fs.readFileSync(descArq, "utf8")) : {};
 
@@ -49,8 +54,12 @@ function categoria(nome, pastaOrigem) {
 }
 const fmt = (cm) => Math.round(cm);
 
+// No modo rascunho, uma marca nova entra inativa (não aparece vazia nas lojas com todas as marcas);
+// marca que já existe mantém o estado que tem.
+const { data: jaExiste } = await sb.from("marcas").select("id").eq("slug", slugMarca).maybeSingle();
 const { data: marca, error: em } = await sb.from("marcas")
-  .upsert({ nome: nomeMarca, slug: slugMarca, site: siteMarca ?? null, ativa: true }, { onConflict: "slug" }).select("id").single();
+  .upsert({ nome: nomeMarca, slug: slugMarca, site: siteMarca ?? null, ...(status === "rascunho" && jaExiste ? {} : { ativa: status !== "rascunho" }) },
+    { onConflict: "slug" }).select("id").single();
 if (em) throw em;
 
 const enviar = async (destino, arquivo, tipo) => {
@@ -77,6 +86,11 @@ for (const a of arquivos) {
     glb_path: glbPath, thumb_path: thumb, unidade_obj: "m", status,
     pendencia: meta.avisos?.length ? meta.avisos.join(" | ") : null,
   };
+  if (a.modulo) {
+    const { data: pai, error: ep } = await sb.from("produtos").select("id").eq("slug", `${slugMarca}-${a.modulo.de}`).single();
+    if (ep) throw new Error(`${slug}: sofá ${a.modulo.de} não cadastrado (${ep.message})`);
+    Object.assign(linha, { modulo_de: pai.id, modulo_ordem: a.modulo.ordem, modulo_braco: a.modulo.braco ?? null });
+  }
   const { data: prod, error } = await sb.from("produtos").upsert(linha, { onConflict: "slug" }).select("id").single();
   if (error) throw new Error(`${slug}: ${error.message}`);
   // tamanhos disponíveis (variações no mesmo arquivo)

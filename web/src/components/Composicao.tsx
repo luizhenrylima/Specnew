@@ -1,18 +1,26 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import type { ItemLista, OpcaoMedida, ProdutoTela } from "@/lib/tipos";
+import type { ItemLista, ModuloTela, OpcaoMedida, ProdutoTela } from "@/lib/tipos";
 import { categoriasSugeridas, type Posicao } from "@/lib/posicionamento";
 import { Configurador, useConfigurador, type AcabamentoVisual } from "./Configurador";
 import PainelOpcoes from "./PainelOpcoes";
+import MontarSofa from "./MontarSofa";
 
 // Um item colocado na cena ao lado do produto da página. pos nula = o visualizador escolhe o lugar ao carregar o modelo.
-export type Unidade = { uid: string; slug: string; pos: Posicao | null };
+// Módulo de sofá: espelho = braço do outro lado; medida = largura da tabela escolhida para esta peça (null = a do modelo).
+export type Unidade = { uid: string; slug: string; pos: Posicao | null; espelho?: boolean; medida?: OpcaoMedida | null };
 
-export const MAX_UNIDADES = 12;
+export const MAX_UNIDADES = 16;
 
 type Ctx = {
+  loja: string | null;                                            // sem loja não há "Combinar" (só a montagem do sofá)
   principal: { slug: string; nome: string; categoria: string | null };
+  modulos: ModuloTela[];                                          // peças do sofá modular da página
+  ehModulo: (slug: string) => boolean;
+  adicionarModulo: (slug: string) => void;
+  espelhar: (uid: string) => void;
+  medirUnidade: (uid: string, medida: OpcaoMedida | null) => void;
   produtos: Record<string, ProdutoTela>;                          // itens combinados, por slug
   unidades: Unidade[];
   selecionada: string | null;                                     // uid da unidade marcada na cena
@@ -37,13 +45,16 @@ export function useComposicao() {
 
 let contador = 0;
 
-// Guarda os itens combinados. Só existe dentro do link de uma loja: a lista e cada item vêm do servidor da loja.
-export function Composicao({ loja, principal, children }: {
-  loja: string;
+const SEM_MODULOS: ModuloTela[] = [];
+
+// Guarda os itens combinados (link de uma loja: a lista e cada item vêm do servidor da loja) e os módulos do sofá montado.
+export function Composicao({ loja, principal, modulos = SEM_MODULOS, children }: {
+  loja?: string;
   principal: { slug: string; nome: string; categoria: string | null };
+  modulos?: ModuloTela[];
   children: ReactNode;
 }) {
-  const [produtos, setProdutos] = useState<Record<string, ProdutoTela>>({});
+  const [produtos, setProdutos] = useState<Record<string, ProdutoTela>>(() => Object.fromEntries(modulos.map((m) => [m.slug, m])));
   const [unidades, setUnidades] = useState<Unidade[]>([]);
   const [selecionada, setSelecionada] = useState<string | null>(null);
   const [ativo, setAtivo] = useState(principal.slug);
@@ -62,10 +73,24 @@ export function Composicao({ loja, principal, children }: {
   const fecharLista = useCallback(() => setLista((l) => ({ ...l, aberta: false })), []);
   const selecionar = useCallback((uid: string | null) => setSelecionada(uid), []);
   const mostrar = useCallback((slug: string) => setAtivo(slug), []);
+  const slugsModulos = useMemo(() => new Set(modulos.map((m) => m.slug)), [modulos]);
+  const ehModulo = useCallback((slug: string) => slugsModulos.has(slug), [slugsModulos]);
+  const adicionarModulo = useCallback((slug: string) => {
+    const uid = `u${++contador}`;
+    setUnidades((u) => (u.length >= MAX_UNIDADES ? u : [...u, { uid, slug, pos: null, espelho: false, medida: null }]));
+    setSelecionada(uid);
+  }, []);
+  const espelhar = useCallback((uid: string) => {
+    setUnidades((u) => u.map((x) => (x.uid === uid ? { ...x, espelho: !x.espelho } : x)));
+  }, []);
+  const medirUnidade = useCallback((uid: string, medida: OpcaoMedida | null) => {
+    setUnidades((u) => u.map((x) => (x.uid === uid ? { ...x, medida } : x)));
+  }, []);
 
-  // tira da cena o que não é mais usado por nenhuma unidade (e volta o painel para o produto da página)
+  // tira da cena o que não é mais usado por nenhuma unidade (e volta o painel para o produto da página);
+  // módulo não tem painel próprio: o acabamento é o do sofá
   const usados = useMemo(() => new Set(unidades.map((u) => u.slug)), [unidades]);
-  const painel = usados.has(ativo) ? ativo : principal.slug;
+  const painel = usados.has(ativo) && !slugsModulos.has(ativo) ? ativo : principal.slug;
 
   const escolher = (p: ProdutoTela) => {
     setProdutos((x) => ({ ...x, [p.slug]: p }));
@@ -85,7 +110,7 @@ export function Composicao({ loja, principal, children }: {
     const u = unidades.find((x) => x.uid === uid);
     if (!u || unidades.length >= MAX_UNIDADES) return;
     const novo = `u${++contador}`;
-    setUnidades((x) => [...x, { uid: novo, slug: u.slug, pos: null }]);
+    setUnidades((x) => [...x, { uid: novo, slug: u.slug, pos: null, espelho: u.espelho, medida: u.medida }]);
     setSelecionada(novo);
   };
   const remover = (uid: string) => {
@@ -95,18 +120,21 @@ export function Composicao({ loja, principal, children }: {
 
   return (
     <Contexto.Provider
-      value={{ principal, produtos, unidades, selecionada, ativo: painel, materiais, medidas, abrirLista, duplicar, remover, posicionar, selecionar, mostrar, publicar }}
+      value={{ loja: loja ?? null, principal, modulos, ehModulo, adicionarModulo, espelhar, medirUnidade,
+        produtos, unidades, selecionada, ativo: painel, materiais, medidas, abrirLista, duplicar, remover, posicionar, selecionar, mostrar, publicar }}
     >
       {children}
-      <ListaItens
-        loja={loja}
-        principal={principal}
-        aberta={lista.aberta}
-        trocar={lista.trocar ? produtos[lista.trocar]?.nome : undefined}
-        jaEstao={usados}
-        fechar={fecharLista}
-        escolher={escolher}
-      />
+      {loja && (
+        <ListaItens
+          loja={loja}
+          principal={principal}
+          aberta={lista.aberta}
+          trocar={lista.trocar ? produtos[lista.trocar]?.nome : undefined}
+          jaEstao={usados}
+          fechar={fecharLista}
+          escolher={escolher}
+        />
+      )}
     </Contexto.Provider>
   );
 }
@@ -114,7 +142,7 @@ export function Composicao({ loja, principal, children }: {
 // Painel lateral com uma aba por produto da cena; sem itens combinados, mostra só o produto da página.
 export function PainelComposicao({ children }: { children: ReactNode }) {
   const c = useComposicao();
-  const extras = c ? [...new Set(c.unidades.map((u) => u.slug))].map((s) => c.produtos[s]).filter(Boolean) : [];
+  const extras = c ? [...new Set(c.unidades.map((u) => u.slug))].filter((s) => !c.ehModulo(s)).map((s) => c.produtos[s]).filter(Boolean) : [];
   if (!c) return <>{children}</>;
   const abas = [{ slug: c.principal.slug, nome: c.principal.nome }, ...extras];
   return (
@@ -172,6 +200,7 @@ export function FichaProduto({ produto: p }: { produto: ProdutoTela }) {
       <h1 className="mt-3 text-4xl font-extralight leading-tight tracking-tight text-tinta">{p.nome}</h1>
       {p.referencia && <p className="mt-2 text-xs tracking-wider text-pedra">Ref. {p.referencia}</p>}
       {p.descricao && <p className="mt-6 text-sm font-light leading-relaxed text-grafite">{p.descricao}</p>}
+      {!!p.modulos?.length && <MontarSofa produto={p} />}
       <div className="mt-8 border-t border-nevoa">
         <PainelOpcoes
           medidasCm={p.medidasCm}

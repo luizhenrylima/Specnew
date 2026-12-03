@@ -109,10 +109,11 @@ def montar(pasta):
             p.use_smooth = False
         ob = bpy.data.objects.new(nome[:60], me)
         bpy.context.scene.collection.objects.link(ob)
-    # simplifica para a web se muito pesado
+    # simplifica para a web se muito pesado (ajustes.json "max_tri" baixa o limite de um produto)
+    limite = AJUSTES.get(os.path.basename(pasta), {}).get("max_tri", MAX_TRI_WEB)
     total = sum(len(o.data.polygons) for o in bpy.context.scene.objects if o.type == "MESH")
-    if total > MAX_TRI_WEB:
-        r = MAX_TRI_WEB / total
+    if total > limite:
+        r = limite / total
         for o in bpy.context.scene.objects:
             if o.type == "MESH" and len(o.data.polygons) > 200:
                 mod = o.modifiers.new("dec", "DECIMATE")

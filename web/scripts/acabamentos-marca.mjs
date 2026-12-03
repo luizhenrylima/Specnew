@@ -52,7 +52,7 @@ for (const [ordem, it] of lista.entries()) {
   const base = `acabamentos/${slugMarca}/${it.codigo}`;
   const linha = {
     marca_id: marca.id, codigo: it.codigo, nome: it.nome, categoria: it.categoria, fornecedor: nomeMarca, colecao: it.colecao,
-    rugosidade: it.rug, metalico: 0, ordem, ativo: true, cor_hex: null,
+    rugosidade: it.rug, metalico: it.metal ?? 0, ordem, ativo: true, cor_hex: null,
     tamanho_real_cm: +(it.cm * rec.largura).toFixed(1), tamanho_real_altura_cm: +(it.cm * prop * rec.altura).toFixed(1),
     textura_cor_path: await enviar(`${base}-cor.jpg`, `${web}/${it.codigo}-cor.jpg`),
     textura_normal_path: await enviar(`${base}-normal.jpg`, `${web}/${it.codigo}-normal.jpg`),
