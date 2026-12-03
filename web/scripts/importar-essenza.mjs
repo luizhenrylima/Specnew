@@ -118,6 +118,8 @@ if (!soProdutos) {
 // ---------------------------------------------------------------- 3) produtos
 const casado = ler("site-casado.json");
 const classes = ler("classes.json");
+// produtos sem página no site que receberam à mão as peças de produtos semelhantes (essenza-partes-def.mjs)
+const manual = fs.existsSync(path.join(pasta, "partes-manual.json")) ? ler("partes-manual.json") : {};
 const { data: produtos } = await sb.from("produtos").select("id, slug").eq("marca_id", marca.id);
 let comPartes = 0, comDescricao = 0;
 for (const p of produtos) {
@@ -129,7 +131,9 @@ for (const p of produtos) {
   if (site?.descricao) { atualizar.descricao = site.descricao; comDescricao++; }
   const permitidas = new Set((site?.acabamentos ?? []).map((g) => GRUPOS[g.grupo]?.familia).filter(Boolean));
   atualizar.especificacoes = { designer: site?.designer ?? null, pagina: site?.url ?? null, grupos: [...permitidas] };
-  atualizar.notas_acabamento = site ? [] : ["Produto sem página no site da Essenza: acabamentos sob consulta"];
+  atualizar.notas_acabamento = site ? []
+    : manual[s]?.partes ? ["Acabamentos iguais aos de produtos semelhantes da Essenza; confirme a disponibilidade com a fábrica."]
+    : ["Produto sem página no site da Essenza: acabamentos sob consulta"];
   const { error: eu } = await sb.from("produtos").update(atualizar).eq("id", p.id);
   if (eu) throw new Error(`${p.slug}: ${eu.message}`);
 

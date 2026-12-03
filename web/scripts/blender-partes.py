@@ -9,7 +9,8 @@
 #   portas  = painéis finos e em pé na face da frente (lado comprido com mais painéis)
 #   estofado = pedaços com material de tecido/couro (classes.json); espelho = material de espelho/vidro
 #   estrutura/moldura/corpo/todo = o restante
-# Correções à mão em partes-manual.json: {"<slug>": {"materiais": {"<material original>": "<papel>" | "-"}}}
+# Correções à mão em partes-manual.json: {"<slug>": {"materiais": {"<material original>": "<papel>" | "-"},
+#   "objetos": {"<nome do objeto no Blender>": "<papel>" | "-"}}} (objetos: quando o modelo usa um material só)
 #
 # Lê conversao/<slug>/modelo-base.glb (cópia do modelo.glb original, criada na 1ª vez) e grava modelo.glb,
 # partes.json ({papel: [materiais]}) e partes.png (conferência: cada papel numa cor).
@@ -82,6 +83,7 @@ def classe(slug, mat):
 def atribuir(slug, d, todas):
     papeis = [p["papel"] for p in d["partes"]]
     man = MANUAL.get(slug, {}).get("materiais", {})
+    man_obj = MANUAL.get(slug, {}).get("objetos", {})
     lo = np.min([i["lo"] for i in todas], 0)
     hi = np.max([i["hi"] for i in todas], 0)
     H = hi[2] - lo[2]
@@ -94,6 +96,8 @@ def atribuir(slug, d, todas):
             if i["hi"][2] - lo[2] <= r["z_max"] + 1e-4:
                 i["papel"] = r["papel"]
                 break
+        if i["papel"] is None and i["ob"].name in man_obj:
+            i["papel"] = man_obj[i["ob"].name]
         if i["papel"] is None and i["mat"] in man:
             i["papel"] = man[i["mat"]]
     livres = lambda: [i for i in todas if i["papel"] is None]
