@@ -1,6 +1,7 @@
 "use client";
 
 import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
+import type { OpcaoMedida } from "@/lib/tipos";
 
 // Como um acabamento aparece no 3D.
 export type AcabamentoVisual = {
@@ -26,6 +27,9 @@ type Ctx = {
   limpar: () => void;
   // material do GLB -> acabamento (se dois cliques afetam o mesmo material, vale o último)
   porMaterial: Record<string, AcabamentoVisual>;
+  // medida da tabela que o 3D mostra; null = a medida do modelo (a dos arquivos de download)
+  medida: OpcaoMedida | null;
+  escolherMedida: (m: OpcaoMedida | null) => void;
 };
 
 const Contexto = createContext<Ctx | null>(null);
@@ -41,6 +45,7 @@ export function Configurador({ partes, children }: { partes: { rotulo: string; m
     setEscolhas((e) => ({ ...e, [parte]: { parte, acabamento, ordem: Date.now() } }));
   }, []);
   const limpar = useCallback(() => setEscolhas({}), []);
+  const [medida, escolherMedida] = useState<OpcaoMedida | null>(null);
 
   const porMaterial = useMemo(() => {
     const m: Record<string, AcabamentoVisual> = {};
@@ -51,5 +56,5 @@ export function Configurador({ partes, children }: { partes: { rotulo: string; m
     return m;
   }, [escolhas, partes]);
 
-  return <Contexto.Provider value={{ escolhas, escolher, limpar, porMaterial }}>{children}</Contexto.Provider>;
+  return <Contexto.Provider value={{ escolhas, escolher, limpar, porMaterial, medida, escolherMedida }}>{children}</Contexto.Provider>;
 }

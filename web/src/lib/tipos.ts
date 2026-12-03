@@ -4,6 +4,9 @@ import type { ArquivoDownload } from "@/components/Downloads";
 
 type Medidas<T> = { largura: T; profundidade: T; altura: T };
 
+// Uma das medidas da tabela da fábrica ("160 x 45 x 55"); em mm quando a tabela traz o número.
+export type OpcaoMedida = { rotulo: string } & Medidas<number | null>;
+
 // Produto pronto para a tela: o mesmo formato serve para o item da página e para os itens combinados.
 export type ProdutoTela = {
   slug: string;
@@ -15,7 +18,7 @@ export type ProdutoTela = {
   glb: string | null;
   medidasMm: Medidas<number | null>;
   medidasCm: Medidas<string>;
-  medidasDisponiveis: string[];
+  medidasDisponiveis: OpcaoMedida[];
   partes: ParteProduto[];
   dados: DadosAcabamento;
   notas: string[];

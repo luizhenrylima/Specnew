@@ -7,6 +7,9 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { CSS2DRenderer, CSS2DObject } from "three/examples/jsm/renderers/CSS2DRenderer.js";
 import { posicaoInicial, type Posicao } from "@/lib/posicionamento";
+import { esticar } from "@/lib/esticar";
+import { EIXOS, cmDe } from "@/lib/medidas";
+import type { OpcaoMedida } from "@/lib/tipos";
 import { useConfigurador, type AcabamentoVisual } from "./Configurador";
 import { MAX_UNIDADES, useComposicao } from "./Composicao";
 import { EVENTO_3D_PRONTO } from "./TelaCarregamento";
@@ -17,17 +20,58 @@ type Props = {
   medidasMm?: { largura?: number | null; profundidade?: number | null; altura?: number | null };
 };
 
-type Malha = { malha: THREE.Mesh; original: THREE.Material; geo: THREE.BufferGeometry; geoReal?: THREE.BufferGeometry };
+// base: geometria do GLB; geo: a que está em uso (a base ou a esticada para outra medida); geoReal: geo com UV em metros.
+type Malha = { malha: THREE.Mesh; original: THREE.Material; base: THREE.BufferGeometry; geo: THREE.BufferGeometry; geoReal?: THREE.BufferGeometry };
 // raiz: centro do produto no piso (posição e giro mexem nela). malhas: material original do GLB -> malhas que o usam.
-type Modelo = { raiz: THREE.Group; malhas: Map<string, Malha[]>; tam: THREE.Vector3 };
+// tam: tamanho atual (muda ao esticar); tamBase: o do GLB; medida: rótulo da medida aplicada ("" = a do modelo).
+type Modelo = { raiz: THREE.Group; malhas: Map<string, Malha[]>; tam: THREE.Vector3; tamBase: THREE.Vector3; medida: string };
 type Extra = Modelo & { uid: string; slug: string; aro: THREE.LineLoop };
 type Palco = {
   cena: THREE.Scene; camera: THREE.PerspectiveCamera; controles: OrbitControls; dom: HTMLElement;
   principal: Modelo; extras: Map<string, Extra>; pedidos: Set<string>;
   caixa: () => THREE.Box3; ajustar: () => void; enquadrar: (manterDirecao?: boolean) => void;
+  redimensionado: (escolha: OpcaoMedida | null) => void;
 };
+type Mm = { largura?: number | null; profundidade?: number | null; altura?: number | null };
 
 const fmt = (mm: number) => `${(mm / 10).toLocaleString("pt-BR", { maximumFractionDigits: 1 })} cm`;
+
+// Alguns modelos vêm com a largura no sentido da profundidade (girados 90°): compara com as medidas cadastradas.
+const larguraEmZ = (tam: THREE.Vector3, L: number, P: number) => {
+  const x = tam.x * 1000, z = tam.z * 1000;
+  return Math.abs(x - P) + Math.abs(z - L) < 0.5 * (Math.abs(x - L) + Math.abs(z - P));
+};
+
+// Medidas de referência do modelo (cadastro; sem cadastro, a caixa do GLB), em mm, já no sentido dos eixos x, y, z.
+function medidasDoModelo(tamBase: THREE.Vector3, base: Mm | undefined) {
+  const L = base?.largura ?? tamBase.x * 1000, P = base?.profundidade ?? tamBase.z * 1000, A = base?.altura ?? tamBase.y * 1000;
+  return { L, P, A, troca: larguraEmZ(tamBase, L, P) };
+}
+
+// Quanto o modelo cresce (em metros, por eixo) para chegar à medida escolhida. null = fica como está.
+function deltaDaMedida(tamBase: THREE.Vector3, base: Mm | undefined, escolha: OpcaoMedida | null) {
+  if (!escolha) return null;
+  const { L, P, A, troca } = medidasDoModelo(tamBase, base);
+  const dL = ((escolha.largura ?? L) - L) / 1000, dP = ((escolha.profundidade ?? P) - P) / 1000, dA = ((escolha.altura ?? A) - A) / 1000;
+  return new THREE.Vector3(troca ? dP : dL, dA, troca ? dL : dP);
+}
+
+// Põe o modelo em outra medida (delta em metros) ou volta à do GLB (delta nulo). Os acabamentos são refeitos depois.
+function redimensionar(m: Modelo, delta: THREE.Vector3 | null) {
+  const lista = [...m.malhas.values()].flat();
+  for (const it of lista) {
+    if (it.geo !== it.base) it.geo.dispose();
+    it.geoReal?.dispose();
+    it.geoReal = undefined;
+    it.geo = it.base;
+  }
+  if (delta && delta.lengthSq() > 1e-8) {
+    const novas = esticar(lista.map((it) => ({ malha: it.malha, base: it.base })), m.raiz, delta);
+    lista.forEach((it, i) => (it.geo = novas[i]));
+  }
+  for (const it of lista) it.malha.geometry = it.geo;
+  m.tam = delta ? m.tamBase.clone().add(delta) : m.tamBase.clone();
+}
 
 // Coordenadas de textura em metros, por projeção de caixa (cada face usa o plano do seu eixo dominante).
 // Assim a textura do acabamento sai no tamanho real, independente do UV original do modelo.
@@ -67,7 +111,7 @@ function montarModelo(obj: THREE.Object3D): Modelo {
     m.castShadow = true; m.receiveShadow = true;
     const mat = m.material as THREE.Material;
     const lista = malhas.get(mat.name) ?? [];
-    lista.push({ malha: m, original: mat, geo: m.geometry });
+    lista.push({ malha: m, original: mat, base: m.geometry, geo: m.geometry });
     malhas.set(mat.name, lista);
   });
   const box = new THREE.Box3().setFromObject(obj);
@@ -75,16 +119,19 @@ function montarModelo(obj: THREE.Object3D): Modelo {
   obj.position.sub(new THREE.Vector3(centro.x, box.min.y, centro.z));
   const raiz = new THREE.Group();
   raiz.add(obj);
-  return { raiz, malhas, tam: box.getSize(new THREE.Vector3()) };
+  const tam = box.getSize(new THREE.Vector3());
+  return { raiz, malhas, tam, tamBase: tam.clone(), medida: "" };
 }
 
 // Contorno no piso do item selecionado.
-function contorno(tam: THREE.Vector3) {
+const pontosContorno = (tam: THREE.Vector3) => {
   const x = tam.x / 2 + 0.03, z = tam.z / 2 + 0.03, y = 0.004;
-  const geo = new THREE.BufferGeometry().setFromPoints([
+  return new THREE.BufferGeometry().setFromPoints([
     new THREE.Vector3(-x, y, -z), new THREE.Vector3(x, y, -z), new THREE.Vector3(x, y, z), new THREE.Vector3(-x, y, z),
   ]);
-  const aro = new THREE.LineLoop(geo, new THREE.LineBasicMaterial({ color: 0xb5764f }));
+};
+function contorno(tam: THREE.Vector3) {
+  const aro = new THREE.LineLoop(pontosContorno(tam), new THREE.LineBasicMaterial({ color: 0xb5764f }));
   aro.visible = false;
   aro.raycast = () => {};
   return aro;
@@ -99,6 +146,7 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
   const [estado, setEstado] = useState<"carregando" | "pronto" | "erro">("carregando");
   const [cotas, setCotas] = useState(true);
   const cotasRef = useRef<THREE.Group | null>(null);
+  const mostrarCotasRef = useRef(true);
   const palcoRef = useRef<Palco | null>(null);
   const config = useConfigurador();
   const comp = useComposicao();
@@ -155,9 +203,8 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
         const principal = montarModelo(gltf.scene);
         cena.add(principal.raiz);
         const extras = new Map<string, Extra>();
-        const box = new THREE.Box3().setFromObject(principal.raiz);
-        const tam = principal.tam;
-        const raio = tam.length() / 2;
+        let box = new THREE.Box3().setFromObject(principal.raiz);
+        const raio = principal.tam.length() / 2;
 
         // Caixa de tudo que está na cena (produto da página e itens combinados).
         const caixaTotal = () => {
@@ -186,28 +233,39 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
         };
         ajustar();
 
-        // Cotas: largura (x), profundidade (z), altura (y).
-        const L = medidasMm?.largura ?? tam.x * 1000;
-        const P = medidasMm?.profundidade ?? tam.z * 1000;
-        const A = medidasMm?.altura ?? tam.y * 1000;
-        const g = new THREE.Group();
+        // Cotas: largura, profundidade e altura, com a medida escolhida (ou a do cadastro).
         const mat = new THREE.LineBasicMaterial({ color: 0x3a3a3c, transparent: true, opacity: 0.55 });
-        const off = raio * 0.08;
-        const linha = (a: THREE.Vector3, b: THREE.Vector3, texto: string) => {
-          g.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([a, b]), mat));
-          const el = document.createElement("div");
-          el.textContent = texto;
-          el.className = "rounded-full bg-white px-2.5 py-1 text-[11px] font-medium tracking-wide text-[#3a3a3c] shadow-[0_1px_6px_rgba(0,0,0,0.08)]";
-          const r = new CSS2DObject(el);
-          r.position.copy(a.clone().add(b).multiplyScalar(0.5));
-          g.add(r);
+        const desenharCotas = (escolha: OpcaoMedida | null) => {
+          const antigo = cotasRef.current;
+          if (antigo) {
+            cena.remove(antigo);
+            antigo.traverse((o) => {
+              if (o instanceof CSS2DObject) o.element.remove();
+              else if (o instanceof THREE.Line) o.geometry.dispose();
+            });
+          }
+          const ref = medidasDoModelo(principal.tamBase, medidasMm);
+          const L = escolha?.largura ?? ref.L, P = escolha?.profundidade ?? ref.P, A = escolha?.altura ?? ref.A;
+          const g = new THREE.Group();
+          g.visible = mostrarCotasRef.current;
+          const off = raio * 0.08;
+          const linha = (a: THREE.Vector3, b: THREE.Vector3, texto: string) => {
+            g.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([a, b]), mat));
+            const el = document.createElement("div");
+            el.textContent = texto;
+            el.className = "rounded-full bg-white px-2.5 py-1 text-[11px] font-medium tracking-wide text-[#3a3a3c] shadow-[0_1px_6px_rgba(0,0,0,0.08)]";
+            const r = new CSS2DObject(el);
+            r.position.copy(a.clone().add(b).multiplyScalar(0.5));
+            g.add(r);
+          };
+          const { min, max } = box;
+          linha(new THREE.Vector3(min.x, 0, max.z + off), new THREE.Vector3(max.x, 0, max.z + off), fmt(ref.troca ? P : L));
+          linha(new THREE.Vector3(max.x + off, 0, min.z), new THREE.Vector3(max.x + off, 0, max.z), fmt(ref.troca ? L : P));
+          linha(new THREE.Vector3(max.x + off, 0, max.z + off), new THREE.Vector3(max.x + off, max.y, max.z + off), fmt(A));
+          cena.add(g);
+          cotasRef.current = g;
         };
-        const { min, max } = box;
-        linha(new THREE.Vector3(min.x, 0, max.z + off), new THREE.Vector3(max.x, 0, max.z + off), fmt(L));
-        linha(new THREE.Vector3(max.x + off, 0, min.z), new THREE.Vector3(max.x + off, 0, max.z), fmt(P));
-        linha(new THREE.Vector3(max.x + off, 0, max.z + off), new THREE.Vector3(max.x + off, max.y, max.z + off), fmt(A));
-        cena.add(g);
-        cotasRef.current = g;
+        desenharCotas(null);
 
         const enquadrar = (manterDirecao = false) => {
           const b = caixaTotal(), t = b.getSize(new THREE.Vector3()), c = b.getCenter(new THREE.Vector3());
@@ -225,7 +283,14 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
           controles.update();
         };
         enquadrar();
-        palcoRef.current = { cena, camera, controles, dom: renderer.domElement, principal, extras, pedidos: new Set(), caixa: caixaTotal, ajustar, enquadrar };
+        // depois de esticar o produto da página: nova caixa, cotas, sombra e enquadramento
+        const redimensionado = (escolha: OpcaoMedida | null) => {
+          box = new THREE.Box3().setFromObject(principal.raiz);
+          desenharCotas(escolha);
+          ajustar();
+          enquadrar(true);
+        };
+        palcoRef.current = { cena, camera, controles, dom: renderer.domElement, principal, extras, pedidos: new Set(), caixa: caixaTotal, ajustar, enquadrar, redimensionado };
         setEstado("pronto");
         // espera o primeiro quadro desenhado antes de tirar a tela de carregamento
         requestAnimationFrame(() => requestAnimationFrame(() => window.dispatchEvent(new Event(EVENTO_3D_PRONTO))));
@@ -317,8 +382,39 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
   }, [url, medidasMm?.largura, medidasMm?.profundidade, medidasMm?.altura]);
 
   useEffect(() => {
+    mostrarCotasRef.current = cotas;
     if (cotasRef.current) cotasRef.current.visible = cotas;
   }, [cotas, estado]);
+
+  // Outra medida da tabela: estica o produto da página e os itens combinados (cada um com a medida escolhida no seu painel).
+  const medidaPrincipal = config?.medida ?? null;
+  const medidasExtras = comp?.medidas;
+  const produtosRef = useRef(comp?.produtos);
+  produtosRef.current = comp?.produtos;
+  useEffect(() => {
+    const palco = palcoRef.current;
+    if (estado !== "pronto" || !palco) return;
+    let mudou = false;
+    const p = palco.principal;
+    if (p.medida !== (medidaPrincipal?.rotulo ?? "")) {
+      p.medida = medidaPrincipal?.rotulo ?? "";
+      redimensionar(p, deltaDaMedida(p.tamBase, medidasMm, medidaPrincipal));
+      palco.redimensionado(medidaPrincipal);
+      mudou = true;
+    }
+    for (const e of palco.extras.values()) {
+      const escolha = medidasExtras?.[e.slug] ?? null;
+      if (e.medida === (escolha?.rotulo ?? "")) continue;
+      e.medida = escolha?.rotulo ?? "";
+      redimensionar(e, deltaDaMedida(e.tamBase, produtosRef.current?.[e.slug]?.medidasMm, escolha));
+      e.aro.geometry.dispose();
+      e.aro.geometry = pontosContorno(e.tam);
+      palco.ajustar();
+      mudou = true;
+    }
+    // os acabamentos são refeitos sobre a geometria nova
+    if (mudou) setVersao((v) => v + 1);
+  }, [medidaPrincipal, medidasExtras, estado, versao, medidasMm]);
 
   // Modelos repetidos (ex.: seis cadeiras iguais) são baixados uma vez só; cada cópia divide geometria e texturas.
   const carregarGlb = useCallback((u: string) => {
@@ -499,7 +595,10 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
             <div className="flex items-center justify-between gap-4">
               <p className="min-w-0 truncate text-xs font-medium text-tinta">
                 {item.nome}
-                <span className="font-light text-pedra"> · {item.medidasCm.largura} × {item.medidasCm.profundidade} × {item.medidasCm.altura} cm</span>
+                <span className="font-light text-pedra">
+                  {" · "}
+                  {EIXOS.map((e) => (medidasExtras?.[item.slug]?.[e] != null ? cmDe(medidasExtras[item.slug]![e]!) : item.medidasCm[e])).join(" × ")} cm
+                </span>
               </p>
               <button onClick={() => comp.selecionar(null)} aria-label="Concluir ajuste" className="shrink-0 text-xs font-medium text-cobre">Pronto</button>
             </div>

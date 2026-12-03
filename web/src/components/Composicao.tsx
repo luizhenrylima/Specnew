@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import type { ItemLista, ProdutoTela } from "@/lib/tipos";
+import type { ItemLista, OpcaoMedida, ProdutoTela } from "@/lib/tipos";
 import { categoriasSugeridas, type Posicao } from "@/lib/posicionamento";
 import { Configurador, useConfigurador, type AcabamentoVisual } from "./Configurador";
 import PainelOpcoes from "./PainelOpcoes";
@@ -18,13 +18,14 @@ type Ctx = {
   selecionada: string | null;                                     // uid da unidade marcada na cena
   ativo: string;                                                  // slug do produto aberto no painel
   materiais: Record<string, Record<string, AcabamentoVisual>>;    // slug -> material do GLB -> acabamento
+  medidas: Record<string, OpcaoMedida | null>;                    // slug -> medida que o 3D mostra (null = a do modelo)
   abrirLista: (trocar?: string) => void;                          // trocar = slug que vai ser substituído
   duplicar: (uid: string) => void;
   remover: (uid: string) => void;
   posicionar: (uid: string, pos: Posicao) => void;
   selecionar: (uid: string | null) => void;
   mostrar: (slug: string) => void;
-  publicar: (slug: string, porMaterial: Record<string, AcabamentoVisual>) => void;
+  publicar: (slug: string, porMaterial: Record<string, AcabamentoVisual>, medida: OpcaoMedida | null) => void;
 };
 
 const Contexto = createContext<Ctx | null>(null);
@@ -47,13 +48,15 @@ export function Composicao({ loja, principal, children }: {
   const [selecionada, setSelecionada] = useState<string | null>(null);
   const [ativo, setAtivo] = useState(principal.slug);
   const [materiais, setMateriais] = useState<Ctx["materiais"]>({});
+  const [medidas, setMedidas] = useState<Ctx["medidas"]>({});
   const [lista, setLista] = useState<{ aberta: boolean; trocar?: string }>({ aberta: false });
 
   const posicionar = useCallback((uid: string, pos: Posicao) => {
     setUnidades((u) => u.map((x) => (x.uid === uid ? { ...x, pos } : x)));
   }, []);
-  const publicar = useCallback<Ctx["publicar"]>((slug, porMaterial) => {
-    setMateriais((m) => ({ ...m, [slug]: porMaterial }));
+  const publicar = useCallback<Ctx["publicar"]>((slug, porMaterial, medida) => {
+    setMateriais((m) => (m[slug] === porMaterial ? m : { ...m, [slug]: porMaterial }));
+    setMedidas((m) => (m[slug] === medida ? m : { ...m, [slug]: medida }));
   }, []);
   const abrirLista = useCallback((trocar?: string) => setLista({ aberta: true, trocar }), []);
   const fecharLista = useCallback(() => setLista((l) => ({ ...l, aberta: false })), []);
@@ -92,7 +95,7 @@ export function Composicao({ loja, principal, children }: {
 
   return (
     <Contexto.Provider
-      value={{ principal, produtos, unidades, selecionada, ativo: painel, materiais, abrirLista, duplicar, remover, posicionar, selecionar, mostrar, publicar }}
+      value={{ principal, produtos, unidades, selecionada, ativo: painel, materiais, medidas, abrirLista, duplicar, remover, posicionar, selecionar, mostrar, publicar }}
     >
       {children}
       <ListaItens
@@ -153,10 +156,11 @@ function PainelExtra({ produto }: { produto: ProdutoTela }) {
 
 function PublicarMateriais({ slug }: { slug: string }) {
   const publicar = useComposicao()?.publicar;
-  const porMaterial = useConfigurador()?.porMaterial;
+  const config = useConfigurador();
+  const porMaterial = config?.porMaterial, medida = config?.medida ?? null;
   useEffect(() => {
-    if (porMaterial) publicar?.(slug, porMaterial);
-  }, [slug, porMaterial, publicar]);
+    if (porMaterial) publicar?.(slug, porMaterial, medida);
+  }, [slug, porMaterial, medida, publicar]);
   return null;
 }
 
@@ -171,6 +175,7 @@ export function FichaProduto({ produto: p }: { produto: ProdutoTela }) {
       <div className="mt-8 border-t border-nevoa">
         <PainelOpcoes
           medidasCm={p.medidasCm}
+          medidasMm={p.medidasMm}
           medidasDisponiveis={p.medidasDisponiveis}
           partes={p.partes}
           dados={p.dados}

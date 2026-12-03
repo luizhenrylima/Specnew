@@ -1,6 +1,8 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
+import type { OpcaoMedida } from "@/lib/tipos";
+import { EIXOS, cmDe, esticavel, indiceBase } from "@/lib/medidas";
 import { useConfigurador } from "./Configurador";
 import { Amostra, OpcoesParte, notasVisiveis, type DadosAcabamento, type ParteProduto } from "./AcabamentosProduto";
 
@@ -13,7 +15,8 @@ export type Especificacoes = {
 
 type Props = {
   medidasCm: { largura: string; profundidade: string; altura: string };
-  medidasDisponiveis: string[];
+  medidasMm: { largura: number | null; profundidade: number | null; altura: number | null };
+  medidasDisponiveis: OpcaoMedida[];
   partes: ParteProduto[];
   dados: DadosAcabamento;
   notas: string[];
@@ -53,9 +56,20 @@ function Sanfona({
 }
 
 // Painel lateral: medidas e uma seção por parte do produto. Tudo começa fechado; abre o que o arquiteto quiser ver.
-export default function PainelOpcoes({ medidasCm, medidasDisponiveis, partes, dados, notas, especificacoes: esp }: Props) {
+export default function PainelOpcoes({ medidasCm, medidasMm, medidasDisponiveis, partes, dados, notas, especificacoes: esp }: Props) {
   const config = useConfigurador();
   const [aberta, setAberta] = useState<string | null>(null);
+  // Outras medidas da tabela: o 3D estica para a escolhida. Sem escolha, a do modelo (a mesma dos downloads).
+  const escolhida = config?.medida ?? null;
+  const visiveis = medidasDisponiveis;
+  const iBase = indiceBase(visiveis, medidasMm);
+  const clicaveis = !!config && visiveis.some((m, i) => i !== iBase && esticavel(m, medidasMm));
+  const mostrada = EIXOS.reduce(
+    (o, e) => ({ ...o, [e]: escolhida?.[e] != null ? cmDe(escolhida[e]!) : medidasCm[e] }),
+    {} as Record<(typeof EIXOS)[number], string>,
+  );
+  const chip = (ativo: boolean) =>
+    `rounded-full border px-3 py-1.5 text-xs transition ${ativo ? "border-grafite bg-grafite text-white" : "border-nevoa text-grafite hover:border-grafite/40"}`;
   const alternar = (id: string) => () => setAberta((a) => (a === id ? null : id));
   const ordenadas = [...partes].sort((a, b) => a.ordem - b.ordem);
   // observações da fábrica (tabela) sem as notas internas de preço/regra; sem repetir
@@ -73,27 +87,55 @@ export default function PainelOpcoes({ medidasCm, medidasDisponiveis, partes, da
     <div>
       <Sanfona
         titulo="Dimensões"
-        resumo={<>{medidasCm.largura} × {medidasCm.profundidade} × {medidasCm.altura} cm</>}
+        resumo={<>{mostrada.largura} × {mostrada.profundidade} × {mostrada.altura} cm</>}
         aberta={aberta === "medidas"}
         alternar={alternar("medidas")}
       >
         <dl className="grid grid-cols-3 gap-px overflow-hidden rounded-2xl bg-nevoa">
-          {([["Largura", medidasCm.largura], ["Profundidade", medidasCm.profundidade], ["Altura", medidasCm.altura]] as const).map(([r, v]) => (
+          {([["Largura", mostrada.largura], ["Profundidade", mostrada.profundidade], ["Altura", mostrada.altura]] as const).map(([r, v]) => (
             <div key={r} className="bg-white px-3 py-4 text-center">
               <dt className="text-[10px] uppercase tracking-[0.18em] text-pedra">{r}</dt>
               <dd className="mt-1 text-xl font-light text-tinta">{v}<span className="ml-1 text-xs text-pedra">cm</span></dd>
             </div>
           ))}
         </dl>
-        {medidasDisponiveis.length > 0 && (
+        {visiveis.length > 0 && (
           <>
-            <p className="mt-5 text-[10px] uppercase tracking-[0.18em] text-pedra">Medidas disponíveis · L × P × A cm</p>
+            <p className="mt-5 text-[10px] uppercase tracking-[0.18em] text-pedra">
+              Medidas disponíveis · L × P × A cm{clicaveis && <span className="normal-case tracking-normal"> · toque para ver no 3D</span>}
+            </p>
             <ul className="mt-3 flex flex-wrap gap-2">
-              {medidasDisponiveis.map((m) => (
-                <li key={m} className="rounded-full border border-nevoa px-3 py-1.5 text-xs text-grafite">{m.toLowerCase()}</li>
-              ))}
+              {clicaveis && iBase < 0 && (
+                <li>
+                  <button type="button" onClick={() => config!.escolherMedida(null)} aria-pressed={!escolhida} className={chip(!escolhida)}>
+                    {medidasCm.largura} × {medidasCm.profundidade} × {medidasCm.altura} (modelo)
+                  </button>
+                </li>
+              )}
+              {visiveis.map((m, i) => {
+                const base = i === iBase;
+                const ativo = base ? !escolhida : escolhida?.rotulo === m.rotulo;
+                return (
+                  <li key={m.rotulo + i}>
+                    {clicaveis && (base || esticavel(m, medidasMm)) ? (
+                      <button type="button" onClick={() => config!.escolherMedida(base ? null : m)} aria-pressed={ativo} className={chip(ativo)}>
+                        {m.rotulo.toLowerCase()}
+                      </button>
+                    ) : (
+                      <span className="block rounded-full border border-nevoa px-3 py-1.5 text-xs text-grafite">{m.rotulo.toLowerCase()}</span>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
-            <p className="mt-3 text-xs text-pedra">Outras medidas sob consulta à fábrica.</p>
+            {escolhida ? (
+              <p className="mt-3 text-xs leading-relaxed text-pedra">
+                O 3D mostra a peça esticada para esta medida, com as cotas atualizadas. Os arquivos para download estão na medida do
+                modelo ({medidasCm.largura} × {medidasCm.profundidade} × {medidasCm.altura} cm).
+              </p>
+            ) : (
+              <p className="mt-3 text-xs text-pedra">Outras medidas sob consulta à fábrica.</p>
+            )}
           </>
         )}
       </Sanfona>

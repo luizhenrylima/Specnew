@@ -58,7 +58,7 @@ export const buscarProduto = cache(async (slug: string, loja?: Loja): Promise<Pr
   let consulta = criarClientePublico()
     .from("produtos")
     .select(
-      "nome, slug, linha, variante, referencia, categoria, descricao, largura_mm, profundidade_mm, altura_mm, glb_path, especificacoes, notas_acabamento, marca_id, marcas(nome, slug), produto_medidas(rotulo, ordem), arquivos_download(formato, path, tamanho_bytes), produto_partes(rotulo, familias, materiais, ordem)"
+      "nome, slug, linha, variante, referencia, categoria, descricao, largura_mm, profundidade_mm, altura_mm, glb_path, especificacoes, notas_acabamento, marca_id, marcas(nome, slug), produto_medidas(rotulo, ordem, largura_mm, profundidade_mm, altura_mm), arquivos_download(formato, path, tamanho_bytes), produto_partes(rotulo, familias, materiais, ordem)"
     )
     .eq("slug", slug);
   if (loja) consulta = consulta.in("marca_id", loja.marcas.map((m) => m.id));
@@ -66,7 +66,8 @@ export const buscarProduto = cache(async (slug: string, loja?: Loja): Promise<Pr
   if (!p) return null;
 
   const marca = p.marcas as unknown as { nome: string; slug: string } | null;
-  const medidas = [...((p.produto_medidas as { rotulo: string; ordem: number }[]) ?? [])].sort((a, b) => a.ordem - b.ordem);
+  type LinhaMedida = { rotulo: string; ordem: number; largura_mm: number | null; profundidade_mm: number | null; altura_mm: number | null };
+  const medidas = [...((p.produto_medidas as LinhaMedida[]) ?? [])].sort((a, b) => a.ordem - b.ordem);
   const gerados = (p.arquivos_download as { formato: string; path: string; tamanho_bytes: number | null }[]) ?? [];
   const partes = (p.produto_partes as ParteProduto[]) ?? [];
   // versão do modelo: muda quando as peças mudam, para o navegador não usar um GLB antigo em cache
@@ -93,7 +94,7 @@ export const buscarProduto = cache(async (slug: string, loja?: Loja): Promise<Pr
     marca: marca?.nome ?? null, glb,
     medidasMm: { largura: p.largura_mm, profundidade: p.profundidade_mm, altura: p.altura_mm },
     medidasCm: { largura: cm(p.largura_mm), profundidade: cm(p.profundidade_mm), altura: cm(p.altura_mm) },
-    medidasDisponiveis: medidas.map((m) => m.rotulo),
+    medidasDisponiveis: medidas.map((m) => ({ rotulo: m.rotulo, largura: m.largura_mm, profundidade: m.profundidade_mm, altura: m.altura_mm })),
     partes, dados, notas: (p.notas_acabamento as string[]) ?? [],
     especificacoes: (p.especificacoes ?? {}) as Especificacoes,
     arquivos,

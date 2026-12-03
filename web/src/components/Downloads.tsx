@@ -41,6 +41,12 @@ export default function Downloads({ nome, referencia, arquivos }: { nome: string
     return nomes.length ? [`${p.nome}: ${nomes.join(", ")}`] : [];
   });
   const prontos = produtos.flatMap((p) => p.arquivos).filter((a) => a.url);
+  const outraMedida = !!config?.medida || extras.some((p) => comp?.medidas[p.slug]);
+  const resumo = [
+    ...(config?.medida ? [`Medida ${config.medida.rotulo.toLowerCase()} (no 3D)`] : []),
+    ...escolhas.map((e) => `${e.parte}: ${e.acabamento.nome}`),
+    ...escolhasExtras,
+  ];
 
   useEffect(() => {
     if (!aberto) return;
@@ -64,9 +70,7 @@ export default function Downloads({ nome, referencia, arquivos }: { nome: string
               {extras.length > 0 && <span className="font-light text-pedra"> + {extras.map((p) => p.nome).join(" + ")}</span>}
             </p>
             <p className="truncate text-xs text-pedra">
-              {escolhas.length || escolhasExtras.length
-                ? [...escolhas.map((e) => `${e.parte}: ${e.acabamento.nome}`), ...escolhasExtras].join(" · ")
-                : "Acabamento original"}
+              {resumo.length ? resumo.join(" · ") : "Acabamento original"}
             </p>
           </div>
 
@@ -170,6 +174,7 @@ export default function Downloads({ nome, referencia, arquivos }: { nome: string
           <p className="mt-6 text-xs leading-relaxed text-pedra">
             Os arquivos trazem o acabamento original do produto. Medidas reais, prontas para usar no seu projeto.
             {extras.length > 0 && " Cada item da composição tem os seus próprios arquivos."}
+            {outraMedida && " A medida escolhida em “Dimensões” aparece só no 3D: os arquivos vêm na medida do modelo."}
           </p>
         </div>
       </aside>
