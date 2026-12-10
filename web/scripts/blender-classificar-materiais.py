@@ -32,6 +32,10 @@ NOMES = [
 def stats_textura(arq):
     img = bpy.data.images.load(arq)
     w, h = img.size
+    if max(w, h) > 384:  # textura 8k em float ocupa 1 GB: reduz antes de ler (as medidas usam ~192 px)
+        f = 384 / max(w, h)
+        img.scale(max(1, round(w * f)), max(1, round(h * f)))
+        w, h = img.size
     a = np.array(img.pixels[:], dtype=np.float32).reshape(h, w, 4)
     bpy.data.images.remove(img)
     passo = max(1, max(w, h) // 192)
@@ -111,12 +115,23 @@ def previa(pasta, classes):
     bpy.ops.render.render(write_still=True)
 
 
-resultado = json.load(open(saida, encoding="utf-8")) if os.path.exists(saida) and so else {}
-for slug in sorted(os.listdir(base)):
-    pasta = os.path.join(base, slug)
-    if so and slug not in so or not os.path.exists(os.path.join(pasta, "cena.json")):
-        continue
-    cena_j = json.load(open(os.path.join(pasta, "cena.json"), encoding="utf-8"))
+def ler_cena(pasta):
+    # a pasta do projeto fica no OneDrive: arquivo sendo sincronizado às vezes recusa a abertura (Errno 22); tenta de novo
+    import time
+    for tentativa in range(4):
+        try:
+            with open(os.path.join(pasta, "cena.json"), encoding="utf-8") as f:
+                return json.load(f)
+        except OSError as e:
+            print(f"aviso {os.path.basename(pasta)}: {e} (tentativa {tentativa + 1})", flush=True)
+            time.sleep(5)
+    return None
+
+
+def classes_do_modelo(pasta, slug):
+    cena_j = ler_cena(pasta)
+    if cena_j is None:
+        raise OSError("cena.json não abriu")
     # quantos triângulos de cada material (peso de cada um no produto)
     n_tri = [0] * len(cena_j["materiais"])
     area = [0.0] * (len(cena_j["materiais"]) + 1)  # último = faces sem material ("padrao")
@@ -132,6 +147,23 @@ for slug in sorted(os.listdir(base)):
     for i, m in enumerate(cena_j["materiais"]):
         c, motivo = classificar(m, pasta, area[i] / total, slug)
         classes[m["nome"][:60]] = {"classe": c, "motivo": motivo, "triangulos": n_tri[i], "area": round(area[i] / total, 3)}
+    return classes, area, total
+
+
+# RETOMAR=1: pula os produtos que já estão no arquivo de saída (rodada interrompida)
+retomar = bool(os.environ.get("RETOMAR"))
+resultado = json.load(open(saida, encoding="utf-8")) if os.path.exists(saida) and (so or retomar) else {}
+for slug in sorted(os.listdir(base)):
+    pasta = os.path.join(base, slug)
+    if so and slug not in so or not os.path.exists(os.path.join(pasta, "cena.json")):
+        continue
+    if retomar and slug in resultado:
+        continue
+    try:
+        classes, area, total = classes_do_modelo(pasta, slug)
+    except Exception as e:  # noqa: BLE001 — um modelo com problema não derruba a rodada inteira
+        print(f"ERRO {slug}: {e}", flush=True)
+        continue
     if area[-1] > 0:
         classes["padrao"] = {"classe": "laca" if area[-1] / total >= 0.12 else "metal", "motivo": "faces sem material",
                              "triangulos": 0, "area": round(area[-1] / total, 3)}
@@ -147,5 +179,8 @@ for slug in sorted(os.listdir(base)):
     except Exception as e:  # noqa: BLE001
         print(f"ERRO previa {slug}: {e}", flush=True)
     print(f"OK {slug} " + ", ".join(f"{k[:18]}={v['classe']}" for k, v in classes.items()), flush=True)
+    with open(saida, "w", encoding="utf-8") as f:  # grava a cada produto: uma queda não perde o que já foi feito
+        json.dump(resultado, f, ensure_ascii=False, indent=1)
 
-json.dump(resultado, open(saida, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+with open(saida, "w", encoding="utf-8") as f:
+    json.dump(resultado, f, ensure_ascii=False, indent=1)

@@ -3,15 +3,15 @@
 //   OBJ (.zip com .obj + .mtl + texturas, em metros, Y para cima — Lumion, SketchUp, 3ds Max, Revit)
 //   DXF (faces 3D em milímetros, Z para cima, uma camada por material — AutoCAD e similares)
 //
-// Uso (dentro de web/):  node scripts/gerar-downloads.mjs <slug-da-marca> [slug-do-produto]
+// Uso (dentro de web/):  node scripts/gerar-downloads.mjs <slug-da-marca> [slug-do-produto ...]
 import fs from "node:fs";
 import { NodeIO } from "@gltf-transform/core";
 import { zipSync } from "fflate";
 import { createClient } from "@supabase/supabase-js";
 import { extrair } from "./geometria.mjs";
 
-const [slugMarca, soProduto] = process.argv.slice(2);
-if (!slugMarca) { console.error("uso: node scripts/gerar-downloads.mjs <marca> [produto]"); process.exit(1); }
+const [slugMarca, ...soProdutos] = process.argv.slice(2);
+if (!slugMarca) { console.error("uso: node scripts/gerar-downloads.mjs <marca> [produto ...]"); process.exit(1); }
 
 const env = Object.fromEntries(
   fs.readFileSync(new URL("../.env.local", import.meta.url), "utf8")
@@ -86,9 +86,22 @@ function gerarDxf(g) {
 // ---------- execução ----------
 const { data: marca } = await sb.from("marcas").select("id").eq("slug", slugMarca).single();
 let q = sb.from("produtos").select("id, slug, glb_path").eq("marca_id", marca.id).not("glb_path", "is", null);
-if (soProduto) q = q.eq("slug", soProduto);
-const { data: produtos, error } = await q;
+if (soProdutos.length) q = q.in("slug", soProdutos);
+const { data: todos, error } = await q;
 if (error) throw error;
+// retoma de onde parou: sem lista de produtos, pula quem já tem OBJ e DXF no banco
+const prontos = new Set();
+if (!soProdutos.length) {
+  for (let i = 0; i < todos.length; i += 200) {
+    const { data: ja } = await sb.from("arquivos_download").select("produto_id, formato").in("produto_id", todos.slice(i, i + 200).map((p) => p.id)).in("formato", ["obj", "dxf"]);
+    const n = new Map();
+    for (const d of ja ?? []) n.set(d.produto_id, (n.get(d.produto_id) ?? 0) + 1);
+    for (const [id, k] of n) if (k === 2) prontos.add(id);
+  }
+}
+const produtos = todos.filter((p) => !prontos.has(p.id));
+if (prontos.size) console.log(`já prontos: ${prontos.size} · a gerar: ${produtos.length}`);
+let falhas = 0;
 
 const enviar = async (caminho, dados, tipo) => {
   const { error: e } = await sb.storage.from("publico").upload(caminho, dados, { contentType: tipo, upsert: true });
@@ -96,29 +109,40 @@ const enviar = async (caminho, dados, tipo) => {
 };
 
 for (const p of produtos) {
-  const url = `${env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/public/publico/${p.glb_path}`;
-  const glb = new Uint8Array(await (await fetch(url)).arrayBuffer());
-  const g = extrair(await io.readBinary(glb));
-  const base = `${slugMarca}/downloads/${p.slug}`;
+  try {
+    const url = `${env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/public/publico/${p.glb_path}`;
+    const glb = new Uint8Array(await (await fetch(url)).arrayBuffer());
+    const g = extrair(await io.readBinary(glb));
+    const base = `${slugMarca}/downloads/${p.slug}`;
 
-  const { obj, mtl } = gerarObj(g, p.slug);
-  const zip = zipSync({
-    [`${p.slug}.obj`]: new TextEncoder().encode(obj),
-    [`${p.slug}.mtl`]: new TextEncoder().encode(mtl),
-    ...Object.fromEntries(g.imagens.map(([n, img]) => [n, img])),
-  }, { level: 6 });
-  const dxf = new TextEncoder().encode(gerarDxf(g));
+    const { obj, mtl } = gerarObj(g, p.slug);
+    const zip = zipSync({
+      [`${p.slug}.obj`]: new TextEncoder().encode(obj),
+      [`${p.slug}.mtl`]: new TextEncoder().encode(mtl),
+      ...Object.fromEntries(g.imagens.map(([n, img]) => [n, img])),
+    }, { level: 6 });
+    let dxf = new TextEncoder().encode(gerarDxf(g));
+    // DXF de modelo muito detalhado passa do limite do Storage: acima de 45 MB vai compactado (.dxf.zip; o site baixa como .zip)
+    let dxfPath = `${base}.dxf`, dxfTipo = "application/dxf";
+    if (dxf.length > 45 * 1024 * 1024) {
+      dxf = zipSync({ [`${p.slug}.dxf`]: dxf }, { level: 6 });
+      dxfPath += ".zip"; dxfTipo = "application/zip";
+    }
 
-  await enviar(`${base}.obj.zip`, zip, "application/zip");
-  await enviar(`${base}.dxf`, dxf, "application/dxf");
+    await enviar(`${base}.obj.zip`, zip, "application/zip");
+    await enviar(dxfPath, dxf, dxfTipo);
 
-  const linhas = [
-    { produto_id: p.id, formato: "obj", path: `${base}.obj.zip`, tamanho_bytes: zip.length },
-    { produto_id: p.id, formato: "dxf", path: `${base}.dxf`, tamanho_bytes: dxf.length },
-  ];
-  const { error: e2 } = await sb.from("arquivos_download").upsert(linhas, { onConflict: "produto_id,formato" });
-  if (e2) throw new Error(`${p.slug}: ${e2.message}`);
-  const tri = g.malhas.reduce((s, m) => s + m.I.length / 3, 0);
-  console.log(`ok ${p.slug}  ${tri} tri  obj.zip ${(zip.length / 1024).toFixed(0)} KB  dxf ${(dxf.length / 1024).toFixed(0)} KB`);
+    const linhas = [
+      { produto_id: p.id, formato: "obj", path: `${base}.obj.zip`, tamanho_bytes: zip.length },
+      { produto_id: p.id, formato: "dxf", path: dxfPath, tamanho_bytes: dxf.length },
+    ];
+    const { error: e2 } = await sb.from("arquivos_download").upsert(linhas, { onConflict: "produto_id,formato" });
+    if (e2) throw new Error(`${p.slug}: ${e2.message}`);
+    const tri = g.malhas.reduce((s, m) => s + m.I.length / 3, 0);
+    console.log(`ok ${p.slug}  ${tri} tri  obj.zip ${(zip.length / 1024).toFixed(0)} KB  ${dxfPath.endsWith(".zip") ? "dxf.zip" : "dxf"} ${(dxf.length / 1024).toFixed(0)} KB`);
+  } catch (e) { // um produto com problema não para os outros; rodar de novo retoma os que faltaram
+    falhas++;
+    console.log(`ERRO ${p.slug}: ${e.message}`);
+  }
 }
-console.log(`\nProdutos processados: ${produtos.length}`);
+console.log(`\nProdutos processados: ${produtos.length - falhas}${falhas ? ` · com erro: ${falhas}` : ""}`);

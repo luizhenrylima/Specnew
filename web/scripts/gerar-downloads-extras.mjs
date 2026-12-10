@@ -4,7 +4,7 @@
 // desenho-2d.mjs a partir do GLB e convertido de DXF para DWG pelo ODA.
 // As ferramentas ficam em ../ferramentas (fora do Git). Os arquivos de trabalho ficam em ../amostras/<marca>/conversao.
 //
-// Uso (dentro de web/):  node scripts/gerar-downloads-extras.mjs <slug-da-marca> [slug-do-produto] [--formatos=fbx,dwg,skp] [--lote=20] [--refazer]
+// Uso (dentro de web/):  node scripts/gerar-downloads-extras.mjs <slug-da-marca> [slug-do-produto ...] [--formatos=fbx,dwg,skp] [--lote=20] [--refazer]
 // Retoma de onde parou: produtos que já têm todos os formatos pedidos no banco são pulados.
 import fs from "node:fs";
 import path from "node:path";
@@ -18,10 +18,10 @@ import { gerarDxf2d } from "./desenho-2d.mjs";
 
 const TODOS = ["fbx", "dwg", "skp"];
 const flags = process.argv.slice(2).filter((a) => a.startsWith("--"));
-const [slugMarca, soProduto] = process.argv.slice(2).filter((a) => !a.startsWith("--"));
+const [slugMarca, ...soProdutos] = process.argv.slice(2).filter((a) => !a.startsWith("--"));
 const pedidos = (flags.find((f) => f.startsWith("--formatos="))?.split("=")[1].split(",") ?? TODOS).map((f) => f.trim());
 if (!slugMarca || pedidos.some((f) => !TODOS.includes(f))) {
-  console.error("uso: node scripts/gerar-downloads-extras.mjs <marca> [produto] [--formatos=fbx,dwg,skp]");
+  console.error("uso: node scripts/gerar-downloads-extras.mjs <marca> [produto ...] [--formatos=fbx,dwg,skp]");
   process.exit(1);
 }
 const quer = (f) => pedidos.includes(f);
@@ -94,7 +94,7 @@ async function tentar(fn, rotulo) {
 }
 const { data: marca } = await sb.from("marcas").select("id").eq("slug", slugMarca).single();
 let q = sb.from("produtos").select("id, slug, glb_path").eq("marca_id", marca.id).not("glb_path", "is", null).order("slug");
-if (soProduto) q = q.eq("slug", soProduto);
+if (soProdutos.length) q = q.in("slug", soProdutos);
 const { data: todos, error } = await q;
 if (error) throw error;
 const feitos = new Map();

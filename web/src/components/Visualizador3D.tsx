@@ -797,7 +797,7 @@ function BarraModulo({ item, unidade, cheio, botao }: {
 }) {
   const comp = useComposicao()!;
   const base = indiceBase(item.medidasDisponiveis, item.medidasMm);
-  const opcoes = item.medidasDisponiveis.filter((o, i) => i === base || esticavel(o, item.medidasMm));
+  const opcoes = item.especificacoes.sem_esticar ? [] : item.medidasDisponiveis.filter((o, i) => i === base || esticavel(o, item.medidasMm));
   const atual = unidade.medida;
   const mostrada = EIXOS.map((e) => (atual?.[e] != null ? cmDe(atual[e]!) : item.medidasCm[e])).join(" × ");
   const tipo = (item as ModuloTela).tipo ?? item.nome;

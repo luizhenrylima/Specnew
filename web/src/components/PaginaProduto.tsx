@@ -1,3 +1,4 @@
+import { preload } from "react-dom";
 import type { ProdutoTela } from "@/lib/tipos";
 import Visualizador3D from "./Visualizador3D";
 import { Composicao, FichaProduto, PainelComposicao } from "./Composicao";
@@ -8,6 +9,9 @@ import TelaCarregamento from "./TelaCarregamento";
 // Layout de configurador: produto em destaque à esquerda, opções em seções que abrem à direita, downloads no rodapé.
 // loja = código do link da loja: libera combinar com outros itens das marcas dela. Sem loja (link antigo do catálogo), só o produto.
 export default function PaginaProduto({ produto: p, loja }: { produto: ProdutoTela; loja?: string }) {
+  // o navegador já começa a baixar o 3D enquanto carrega os scripts da página (antes só começava depois deles);
+  // "anonymous" = mesmo pedido que o visualizador faz, para ele reaproveitar este download
+  if (p.glb) preload(p.glb, { as: "fetch", crossOrigin: "anonymous" });
   const tela = (
     <div className="min-h-screen bg-white pb-[72px]">
       <div className="lg:grid lg:h-[calc(100vh-72px)] lg:grid-cols-[minmax(0,1fr)_460px]">

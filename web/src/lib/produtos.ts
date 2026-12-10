@@ -65,8 +65,12 @@ export const buscarProduto = cache(async (slug: string, loja?: Loja): Promise<Pr
   if (loja) consulta = consulta.in("marca_id", loja.marcas.map((m) => m.id));
   const { data: p } = await consulta.maybeSingle();
   if (!p) return null;
-  const tela = montarTela(p, await buscarAcabamentos(p.marca_id, (p.produto_partes as ParteProduto[]) ?? []));
-  const { data: filhos } = await consultarProdutos().eq("modulo_de", p.id).order("modulo_ordem");
+  // cartela e módulos não dependem um do outro: as duas consultas vão juntas ao banco
+  const [dados, { data: filhos }] = await Promise.all([
+    buscarAcabamentos(p.marca_id, (p.produto_partes as ParteProduto[]) ?? []),
+    consultarProdutos().eq("modulo_de", p.id).order("modulo_ordem"),
+  ]);
+  const tela = montarTela(p, dados);
   if (filhos?.length) {
     // os módulos usam os acabamentos escolhidos no sofá: não precisam da cartela própria
     const semCartela = { familias: [], acabamentos: [] };

@@ -11,6 +11,8 @@ export type Especificacoes = {
   revestimentos?: string[]; aplicacoes?: Aplicacao[]; observacoes?: string[];
   designer?: string | null; referencias?: string[];
   medidas_tabela?: { rotulo: string; ref: string | null; base: string | null }[];
+  // peça que deforma se esticada (ex.: tabela medida com outro critério): mostra as medidas, sem esticar o 3D
+  sem_esticar?: boolean;
 };
 
 type Props = {
@@ -63,7 +65,7 @@ export default function PainelOpcoes({ medidasCm, medidasMm, medidasDisponiveis,
   const escolhida = config?.medida ?? null;
   const visiveis = medidasDisponiveis;
   const iBase = indiceBase(visiveis, medidasMm);
-  const clicaveis = !!config && visiveis.some((m, i) => i !== iBase && esticavel(m, medidasMm));
+  const clicaveis = !!config && !esp.sem_esticar && visiveis.some((m, i) => i !== iBase && esticavel(m, medidasMm));
   const mostrada = EIXOS.reduce(
     (o, e) => ({ ...o, [e]: escolhida?.[e] != null ? cmDe(escolhida[e]!) : medidasCm[e] }),
     {} as Record<(typeof EIXOS)[number], string>,

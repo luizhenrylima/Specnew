@@ -2,12 +2,13 @@
 // blender-partes.py (conversao/<slug>/partes.json) e sobe o modelo.glb novo no lugar do antigo.
 // Peça da ficha que não dá para separar no 3D (ex.: interno, puxador) entra sem materiais: o site avisa que a troca
 // não aparece na visualização, mas o arquiteto vê as opções.
-// Uso (dentro de web/): node scripts/importar-partes-essenza.mjs ../amostras/essenza [--marca=essenza] [slug ...]
+// Uso (dentro de web/): node scripts/importar-partes-essenza.mjs ../amostras/essenza [--marca=essenza] [--sem-glb] [slug ...]
 import fs from "node:fs";
 import path from "node:path";
 import { createClient } from "@supabase/supabase-js";
 
 const slugMarca = process.argv.find((a) => a.startsWith("--marca="))?.slice(8) ?? "essenza";
+const semGlb = process.argv.includes("--sem-glb");
 const [pasta, ...so] = process.argv.slice(2).filter((a) => !a.startsWith("--"));
 const env = Object.fromEntries(
   fs.readFileSync(new URL("../.env.local", import.meta.url), "utf8").split(/\r?\n/).filter((l) => l.includes("="))
@@ -38,7 +39,8 @@ for (const p of produtos) {
   const arq = path.join(dir, "partes.json");
   if (!defs[s] || !fs.existsSync(arq)) { console.log(`PULADO ${s}: sem peças separadas`); continue; }
   const mats = JSON.parse(fs.readFileSync(arq, "utf8"));
-  await tentar(() => sb.storage.from("publico").upload(p.glb_path, fs.readFileSync(path.join(dir, "modelo.glb")), { contentType: "model/gltf-binary", upsert: true }), `${s} glb`);
+  // --sem-glb: o modelo.glb com as peças já subiu no cadastro (peças separadas antes de importar-skp-marca)
+  if (!semGlb) await tentar(() => sb.storage.from("publico").upload(p.glb_path, fs.readFileSync(path.join(dir, "modelo.glb")), { contentType: "model/gltf-binary", upsert: true }), `${s} glb`);
   await tentar(() => sb.from("produto_partes").delete().eq("produto_id", p.id), `${s} apagar`);
   const linhas = defs[s].partes.map((x, i) => ({
     produto_id: p.id, nome_no_obj: nomeObj(x.rotulo), rotulo: x.rotulo, familias: x.familias, materiais: mats[x.papel] ?? [], ordem: i,

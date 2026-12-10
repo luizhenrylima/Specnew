@@ -10,6 +10,9 @@
 #
 # ITENS=1: só para conferência — grava cada item do topo da cena separado (<arquivo>__NN), sem escolher o produto
 # (até 16 itens; ITENS=<n> grava até n).
+# ITENS_AGRUPAR=1 (com ITENS): itens que se encostam viram um item só (módulo feito de várias peças soltas; o meta
+# traz "los" = o canto de cada peça, para o "incluir"), e a cena com um grupo só, ou um grupo enorme com tudo
+# dentro, é aberta até haver vários itens.
 import ctypes as C
 import json
 import math
@@ -375,6 +378,15 @@ def agrupar(itens):
     return grupos
 
 
+def agrupar_folga(itens, folga):
+    grupos = []
+    for c in itens:
+        juntos = [g for g in grupos if any(perto(c, x, folga) for x in g)]
+        novo = [c] + [x for g in juntos for x in g]
+        grupos = [g for g in grupos if g not in juntos] + [novo]
+    return grupos
+
+
 def humano(c):
     """Figura humana de escala: em pé (a altura é a maior medida, 1,40 a 2,10 m) e base pequena nos dois lados."""
     x, y, z = c["dims"]
@@ -443,102 +455,171 @@ def coletar_itens(col, itens):
         coletar(col, c["ents"], c["t"], mat or c.get("mat_pai"), f"{norm_def(c['def'])}#{c['ref'].value % 100000}", 1_500_000)
 
 
-for arq in arquivos:
-    slug = arq[:-4]
-    destino = os.path.join(saida, slug)
-    os.makedirs(destino, exist_ok=True)
+def _mesmo_arquivo(a):
+    try:
+        st = os.stat(os.path.join(pasta, a))
+        return (st.st_dev, st.st_ino) if st.st_ino else a
+    except OSError:
+        return a
+
+
+# .skp ligados ao mesmo arquivo (um nome por produto, hardlinks do mesmo bloco): abre o modelo uma vez só
+_lotes = defaultdict(list)
+for _a in arquivos:
+    _lotes[_mesmo_arquivo(_a)].append(_a)
+
+for lote in _lotes.values():
     m = C.c_void_p()
-    if su.SUModelCreateFromFile(C.byref(m), os.path.join(pasta, arq).encode("utf-8")) != 0:
-        print(f"ERRO {slug}: não abriu", flush=True)
+    if su.SUModelCreateFromFile(C.byref(m), os.path.join(pasta, lote[0]).encode("utf-8")) != 0:
+        for arq in lote:
+            print(f"ERRO {arq[:-4]}: não abriu", flush=True)
         continue
     try:
-        raiz = C.c_void_p()
-        su.SUModelGetEntities(m, C.byref(raiz))
-        aj = {**AJUSTES.get("*", {}), **AJUSTES.get(slug, {})}
-        excluir, incluir, planos = set(aj.get("excluir", [])), aj.get("incluir", []), bool(aj.get("sem_planos"))
-        fe = float(aj.get("escala", 1))
-        raiz_t = [fe, 0, 0, 0, 0, fe, 0, 0, 0, 0, fe, 0, 0, 0, 0, 1]
+        for arq in lote:
+            slug = arq[:-4]
+            destino = os.path.join(saida, slug)
+            os.makedirs(destino, exist_ok=True)
+            try:
+                raiz = C.c_void_p()
+                su.SUModelGetEntities(m, C.byref(raiz))
+                aj = {**AJUSTES.get("*", {}), **AJUSTES.get(slug, {})}
+                excluir, incluir, planos = set(aj.get("excluir", [])), aj.get("incluir", []), bool(aj.get("sem_planos"))
+                fe = float(aj.get("escala", 1))
+                raiz_t = [fe, 0, 0, 0, 0, fe, 0, 0, 0, 0, fe, 0, 0, 0, 0, 1]
 
-        def incluido(c):
-            def bate(i):
-                if isinstance(i, str):
-                    return i == c["def"]
-                if isinstance(i, dict):  # {"lo": [x, y, z]}: canto do item na cena (cm), como ITENS=1 mostra
-                    return all(abs(a - b) <= 1.5 for a, b in zip(i["lo"], c["lo"]))
-                return all(abs(a - b) <= 0.6 for a, b in zip(i, c["dims"]))
-            return any(bate(i) for i in incluir)
+                def incluido(c):
+                    def bate(i):
+                        if isinstance(i, str):
+                            return i == c["def"]
+                        if isinstance(i, dict):  # {"lo": [x, y, z]}: canto do item na cena (cm), como ITENS=1 mostra
+                            return all(abs(a - b) <= 1.5 for a, b in zip(i["lo"], c["lo"]))
+                        return all(abs(a - b) <= 0.6 for a, b in zip(i, c["dims"]))
+                    return any(bate(i) for i in incluir)
 
-        def so_incluidos(lst):
-            sel = [c for c in lst if incluido(c)]
-            return sel or lst
+                def so_incluidos(lst):
+                    sel = [c for c in lst if incluido(c)]
+                    return sel or lst
 
-        cands = [c for c in candidatos(itens_topo(raiz, raiz_t), palavras(slug), planos) if c["def"] not in excluir]
-        cands = so_incluidos(cands)
-        if os.environ.get("ITENS"):
-            # conferência: grava cada item do topo da cena separado (<slug>__NN, da esquerda para a direita),
-            # para ver o que há num arquivo com vários produtos ou tamanhos lado a lado
-            lst = sorted((c for c in cands if max(c["dims"]) >= 15 and not humano(c)), key=lambda c: (round(c["lo"][0] / 5), c["lo"][1]))
-            maximo = max(16, int(os.environ["ITENS"]) if os.environ["ITENS"].isdigit() else 0)
-            for k, c in enumerate(lst[:maximo]):
-                d2 = os.path.join(saida, f"{slug}__{k:02d}")
-                os.makedirs(d2, exist_ok=True)
-                col = Coletor(d2)
-                coletar_itens(col, [c])
-                meta = {"slug": f"{slug}__{k:02d}", "def": c["def"], "lo": [round(x, 1) for x in c["lo"]],
-                        "medidas_cm": [round(x, 1) for x in c["dims"]], "triangulos": len(col.tris)}
+                cands = [c for c in candidatos(itens_topo(raiz, raiz_t), palavras(slug), planos) if c["def"] not in excluir]
+                cands = so_incluidos(cands)
+                if os.environ.get("ITENS"):
+                    # conferência: grava cada item do topo da cena separado (<slug>__NN, da esquerda para a direita),
+                    # para ver o que há num arquivo com vários produtos ou tamanhos lado a lado
+                    lst = sorted((c for c in cands if max(c["dims"]) >= 15 and not humano(c)), key=lambda c: (round(c["lo"][0] / 5), c["lo"][1]))
+                    if os.environ.get("ITENS_AGRUPAR"):
+                        # um grupo só (ou nenhum, quando tudo está num grupo enorme): abre até haver vários itens
+                        nivel_abaixo = None
+                        for _ in range(5):
+                            if len(lst) > 1:
+                                break
+                            # (sem painel de fundo: plano fino e grande)
+                            topo = [it for it in (lst or nivel_abaixo or itens_topo(raiz, raiz_t)) if not it["oculto"] and not it.get("faces")
+                                    and not (min(it["dims"]) < 10 and max(it["dims"]) > 300)]
+                            if not topo:
+                                break
+                            pai = max(topo, key=lambda it: max(it["dims"]))
+                            _, _, mat_pai = elem_info((su.SUGroupToDrawingElement if pai["grupo"] else su.SUComponentInstanceToDrawingElement)(pai["ref"].value))
+                            nivel_abaixo = itens_topo(pai["ents"], pai["t"])
+                            for c in nivel_abaixo:
+                                c.setdefault("mat_pai", mat_pai or pai.get("mat_pai"))
+                            # grupo enorme lá dentro (todos os módulos num grupo só) fica fora dos candidatos: desce nele também
+                            lst = sorted((c for c in candidatos(nivel_abaixo, palavras(slug), planos) if max(c["dims"]) >= 15 and not humano(c)),
+                                         key=lambda c: (round(c["lo"][0] / 5), c["lo"][1]))
+                        # peças que se encostam (folga de 1 cm) formam um item
+                        lst = [sorted(g, key=lambda c: c["lo"]) for g in agrupar_folga(lst, 1)]
+                        lst.sort(key=lambda g: (round(min(c["lo"][0] for c in g) / 5), min(c["lo"][1] for c in g)))
+                    else:
+                        lst = [[c] for c in lst]
+                    maximo = max(16, int(os.environ["ITENS"]) if os.environ["ITENS"].isdigit() else 0)
+                    for k, g in enumerate(lst[:maximo]):
+                        d2 = os.path.join(saida, f"{slug}__{k:02d}")
+                        os.makedirs(d2, exist_ok=True)
+                        col = Coletor(d2)
+                        coletar_itens(col, g)
+                        glo = [min(c["lo"][i] for c in g) for i in range(3)]
+                        ghi = [max(c["hi"][i] for c in g) for i in range(3)]
+                        meta = {"slug": f"{slug}__{k:02d}", "def": " + ".join(sorted({c["def"] for c in g})), "lo": [round(x, 1) for x in glo],
+                                "los": [[round(x, 1) for x in c["lo"]] for c in g],
+                                "medidas_cm": [round(ghi[i] - glo[i], 1) for i in range(3)], "triangulos": len(col.tris)}
+                        json.dump({"vertices": col.verts, "triangulos": col.tris, "materiais": col.mats, "pecas": col.pecas, "meta": meta},
+                                  open(os.path.join(d2, "cena.json"), "w", encoding="utf-8"))
+                    print(f"ITENS {slug} {min(len(lst), maximo)} de {len(lst)}", flush=True)
+                    os.rmdir(destino) if not os.listdir(destino) else None
+                    continue
+                avisos = [f"componente com caixa enorme aceito pelo nome: {c['def']}" for c in cands if c.get("caixa_grande")]
+                pal = palavras(slug)
+                # "fundo": o canto de uma peça coincide com o canto do grupo que tem tudo (poltrona e puff no mesmo grupo):
+                # não aceita o grupo de fora (nível 0) quando há canto pedido dentro dele
+                fundo_aj = int(aj.get("fundo") or 0)  # true = 1 nível; n = n grupos de fora
+                forcado = bool(incluir) and not fundo_aj and any(incluido(c) for c in cands)
+                if incluir and not forcado and any(isinstance(i, dict) for i in incluir):
+                    # canto pedido dentro de grupos (cena com um grupo enorme, módulo em peças dentro de um grupo): procura fundo
+                    def buscar(ents, t, mat_pai, nivel):
+                        achados = []
+                        for c in itens_topo(ents, t):
+                            if c["oculto"]:
+                                continue
+                            if nivel < fundo_aj and not c.get("faces"):  # só os grupos de fora; as peças ficam inteiras
+                                _, _, mat = elem_info((su.SUGroupToDrawingElement if c["grupo"] else su.SUComponentInstanceToDrawingElement)(c["ref"].value))
+                                sub = buscar(c["ents"], c["t"], mat or mat_pai, nivel + 1)
+                                if sub:
+                                    achados += sub
+                                    continue
+                            if incluido(c):
+                                c.setdefault("mat_pai", mat_pai)
+                                achados.append(c)
+                            elif nivel < 4 and not c.get("faces"):
+                                _, _, mat = elem_info((su.SUGroupToDrawingElement if c["grupo"] else su.SUComponentInstanceToDrawingElement)(c["ref"].value))
+                                achados += buscar(c["ents"], c["t"], mat or mat_pai, nivel + 1)
+                        return achados
+                    fundo = buscar(raiz, raiz_t, None, 0)
+                    if fundo:
+                        cands, forcado = fundo, True
+                escolhidos, tamanhos, av = (cands, [], []) if forcado else escolher(cands, pal)
+                avisos += av
+                # o produto escolhido é um grupo com conjuntos separados dentro (ex.: duas versões no mesmo grupo):
+                # repete a escolha um nível abaixo
+                for _ in range(3):
+                    if forcado or len(escolhidos) != 1 or escolhidos[0].get("faces"):
+                        break
+                    dentro = candidatos(itens_topo(escolhidos[0]["ents"], escolhidos[0]["t"]), pal, planos)
+                    if incluir and any(incluido(c) for c in dentro):
+                        _, _, mat_pai = elem_info((su.SUGroupToDrawingElement if escolhidos[0]["grupo"] else su.SUComponentInstanceToDrawingElement)(escolhidos[0]["ref"].value))
+                        escolhidos, forcado = so_incluidos(dentro), True
+                        for c in escolhidos:
+                            c.setdefault("mat_pai", mat_pai)
+                        break
+                    if incluir and len(dentro) == 1:  # o item pedido está mais fundo
+                        _, _, mat_pai = elem_info((su.SUGroupToDrawingElement if escolhidos[0]["grupo"] else su.SUComponentInstanceToDrawingElement)(escolhidos[0]["ref"].value))
+                        dentro[0].setdefault("mat_pai", mat_pai or escolhidos[0].get("mat_pai"))
+                        escolhidos = dentro
+                        continue
+                    if len(dentro) < 2:
+                        break
+                    grupos_d = agrupar(dentro)
+                    grandes = [g for g in grupos_d if max(max(x["hi"][k] for x in g) - min(x["lo"][k] for x in g) for k in range(3)) >= 40]
+                    if len(grandes) < 2:
+                        break
+                    _, _, mat_pai = elem_info((su.SUGroupToDrawingElement if escolhidos[0]["grupo"] else su.SUComponentInstanceToDrawingElement)(escolhidos[0]["ref"].value))
+                    for c in dentro:
+                        c.setdefault("mat_pai", mat_pai)
+                    escolhidos, tam2, av = escolher(dentro, pal)
+                    tamanhos = tamanhos or tam2
+                    avisos += ["escolha feita dentro do grupo principal"] + av
+                col = Coletor(destino)
+                coletar_itens(col, escolhidos)
+                lo = [min(v[k] for v in col.verts) for k in range(3)]
+                hi = [max(v[k] for v in col.verts) for k in range(3)]
+                meta = {
+                    "slug": slug, "triangulos": len(col.tris), "materiais": len(col.mats), "pecas": len(col.pecas),
+                    "medidas_cm": [round((hi[k] - lo[k]) * 100, 1) for k in range(3)],
+                    "tamanhos_cm": tamanhos, "itens": [c["def"] for c in escolhidos], "avisos": avisos,
+                }
                 json.dump({"vertices": col.verts, "triangulos": col.tris, "materiais": col.mats, "pecas": col.pecas, "meta": meta},
-                          open(os.path.join(d2, "cena.json"), "w", encoding="utf-8"))
-            print(f"ITENS {slug} {min(len(lst), maximo)} de {len(lst)}", flush=True)
-            os.rmdir(destino) if not os.listdir(destino) else None
-            continue
-        avisos = [f"componente com caixa enorme aceito pelo nome: {c['def']}" for c in cands if c.get("caixa_grande")]
-        pal = palavras(slug)
-        forcado = bool(incluir) and any(incluido(c) for c in cands)
-        escolhidos, tamanhos, av = (cands, [], []) if forcado else escolher(cands, pal)
-        avisos += av
-        # o produto escolhido é um grupo com conjuntos separados dentro (ex.: duas versões no mesmo grupo):
-        # repete a escolha um nível abaixo
-        for _ in range(3):
-            if forcado or len(escolhidos) != 1 or escolhidos[0].get("faces"):
-                break
-            dentro = candidatos(itens_topo(escolhidos[0]["ents"], escolhidos[0]["t"]), pal, planos)
-            if incluir and any(incluido(c) for c in dentro):
-                _, _, mat_pai = elem_info((su.SUGroupToDrawingElement if escolhidos[0]["grupo"] else su.SUComponentInstanceToDrawingElement)(escolhidos[0]["ref"].value))
-                escolhidos, forcado = so_incluidos(dentro), True
-                for c in escolhidos:
-                    c.setdefault("mat_pai", mat_pai)
-                break
-            if incluir and len(dentro) == 1:  # o item pedido está mais fundo
-                _, _, mat_pai = elem_info((su.SUGroupToDrawingElement if escolhidos[0]["grupo"] else su.SUComponentInstanceToDrawingElement)(escolhidos[0]["ref"].value))
-                dentro[0].setdefault("mat_pai", mat_pai or escolhidos[0].get("mat_pai"))
-                escolhidos = dentro
-                continue
-            if len(dentro) < 2:
-                break
-            grupos_d = agrupar(dentro)
-            grandes = [g for g in grupos_d if max(max(x["hi"][k] for x in g) - min(x["lo"][k] for x in g) for k in range(3)) >= 40]
-            if len(grandes) < 2:
-                break
-            _, _, mat_pai = elem_info((su.SUGroupToDrawingElement if escolhidos[0]["grupo"] else su.SUComponentInstanceToDrawingElement)(escolhidos[0]["ref"].value))
-            for c in dentro:
-                c.setdefault("mat_pai", mat_pai)
-            escolhidos, tam2, av = escolher(dentro, pal)
-            tamanhos = tamanhos or tam2
-            avisos += ["escolha feita dentro do grupo principal"] + av
-        col = Coletor(destino)
-        coletar_itens(col, escolhidos)
-        lo = [min(v[k] for v in col.verts) for k in range(3)]
-        hi = [max(v[k] for v in col.verts) for k in range(3)]
-        meta = {
-            "slug": slug, "triangulos": len(col.tris), "materiais": len(col.mats), "pecas": len(col.pecas),
-            "medidas_cm": [round((hi[k] - lo[k]) * 100, 1) for k in range(3)],
-            "tamanhos_cm": tamanhos, "itens": [c["def"] for c in escolhidos], "avisos": avisos,
-        }
-        json.dump({"vertices": col.verts, "triangulos": col.tris, "materiais": col.mats, "pecas": col.pecas, "meta": meta},
-                  open(os.path.join(destino, "cena.json"), "w", encoding="utf-8"))
-        print(f"OK {slug} {meta['medidas_cm']} tri {len(col.tris)} mat {len(col.mats)} pecas {len(col.pecas)}"
-              f"{' tamanhos ' + str(len(tamanhos)) if tamanhos else ''}{' | ' + ' | '.join(avisos) if avisos else ''}", flush=True)
-    except Exception as e:  # noqa: BLE001
-        print(f"ERRO {slug}: {e}", flush=True)
+                          open(os.path.join(destino, "cena.json"), "w", encoding="utf-8"))
+                print(f"OK {slug} {meta['medidas_cm']} tri {len(col.tris)} mat {len(col.mats)} pecas {len(col.pecas)}"
+                      f"{' tamanhos ' + str(len(tamanhos)) if tamanhos else ''}{' | ' + ' | '.join(avisos) if avisos else ''}", flush=True)
+            except Exception as e:  # noqa: BLE001
+                print(f"ERRO {slug}: {e}", flush=True)
     finally:
         su.SUModelRelease(C.byref(m))
