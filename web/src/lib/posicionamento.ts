@@ -10,8 +10,10 @@ const assento = (c: string | null) => /^cadeira$/i.test(c ?? "");
 export function categoriasSugeridas(categoria: string | null): string[] {
   if (mesaDeSentar(categoria)) return ["Cadeira"];
   if (assento(categoria)) return ["Mesa de Jantar", "Mesa Bistrô", "Escrivaninha"];
-  if (/^(poltrona|sof[aá]|daybed)$/i.test(categoria ?? "")) return ["Mesa Lateral", "Mesa de Centro", "Pufe", "Puff"];
-  if (/^mesa (lateral|de centro)$/i.test(categoria ?? "")) return ["Poltrona", "Mesa Lateral", "Mesa de Centro"];
+  // sala completa: com o sofá entram poltronas, mesas de centro e laterais; com a poltrona, mesa lateral e pufe primeiro
+  if (/^(sof[aá]|daybed)$/i.test(categoria ?? "")) return ["Poltrona", "Mesa de Centro", "Mesa Lateral", "Puff", "Pufe"];
+  if (/^poltrona$/i.test(categoria ?? "")) return ["Mesa Lateral", "Puff", "Pufe", "Mesa de Centro", "Sofá"];
+  if (/^mesa (lateral|de centro)$/i.test(categoria ?? "")) return ["Sofá", "Poltrona", "Mesa Lateral", "Mesa de Centro"];
   if (/^cama$/i.test(categoria ?? "")) return ["Mesa de Cabeceira"];
   if (/^bar$/i.test(categoria ?? "")) return ["Banqueta"];
   return [];

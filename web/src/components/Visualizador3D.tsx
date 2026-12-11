@@ -151,9 +151,15 @@ function caixaDosModulos(extras: Iterable<Extra>) {
   return b;
 }
 
+// Peça "no esquadro": girada em múltiplo de 90°. Só essas se encaixam pela caixa; girada em ângulo, a caixa não é a forma da
+// peça e o encaixe empurraria o módulo para longe do vizinho curvo.
+const noEsquadro = (m: Extra) => Math.abs(Math.sin(2 * m.raiz.rotation.y)) < 0.01;
+
 // Encosta o módulo arrastado no vizinho mais perto (até 12 cm) e alinha as costas (ou a frente) dos dois.
 const PERTO = 0.12;
-function encaixar(m: Extra, outros: Extra[]) {
+function encaixar(m: Extra, todos: Extra[]) {
+  if (!noEsquadro(m)) return;
+  const outros = todos.filter(noEsquadro);
   let b = caixaDe(m);
   let melhor: { d: number; eixo: "x" | "z"; v: number; c: THREE.Box3 } | null = null;
   for (const o of outros) {
@@ -443,6 +449,8 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
   // Outra medida da tabela: estica o produto da página e os itens combinados (cada um com a medida escolhida no seu painel).
   const medidaPrincipal = config?.medida ?? null;
   const medidasExtras = comp?.medidas;
+  // cópia do produto da página (Duplicar): segue a medida e o acabamento escolhidos no painel dele
+  const slugPrincipal = comp?.principal.slug;
   const produtosRef = useRef(comp?.produtos);
   produtosRef.current = comp?.produtos;
   const unidadesRef = useRef(comp?.unidades);
@@ -463,7 +471,7 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
     let modulosMudaram = false;
     for (const e of palco.extras.values()) {
       const u = unidadesRef.current?.find((x) => x.uid === e.uid);
-      const escolha = (e.modulo ? u?.medida : medidasExtras?.[e.slug]) ?? null;
+      const escolha = (e.modulo ? u?.medida : e.slug === slugPrincipal ? medidaPrincipal : medidasExtras?.[e.slug]) ?? null;
       if (e.medida === (escolha?.rotulo ?? "")) continue;
       e.medida = escolha?.rotulo ?? "";
       const antes = caixaDe(e);
@@ -504,7 +512,7 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
     if (modulosMudaram) palco.recotar();
     // os acabamentos são refeitos sobre a geometria nova
     if (mudou) setVersao((v) => v + 1);
-  }, [medidaPrincipal, medidasExtras, estado, versao, medidasMm, unidadesMedidas]);
+  }, [medidaPrincipal, medidasExtras, estado, versao, medidasMm, unidadesMedidas, slugPrincipal]);
 
   // Modelos repetidos (ex.: seis cadeiras iguais) são baixados uma vez só; cada cópia divide geometria e texturas.
   const carregarGlb = useCallback((u: string) => {
@@ -540,8 +548,11 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
       const e = palco.extras.get(u.uid);
       if (e) {
         if (u.pos) {
+          const giro = THREE.MathUtils.degToRad(u.pos.giro);
+          // girar muda a caixa do conjunto: sombra e cotas do sofá montado acompanham
+          if (Math.abs(e.raiz.rotation.y - giro) > 1e-6) mudou = true;
           e.raiz.position.set(u.pos.x, 0, u.pos.z);
-          e.raiz.rotation.y = THREE.MathUtils.degToRad(u.pos.giro);
+          e.raiz.rotation.y = giro;
         }
         const sx = u.espelho ? -1 : 1;
         if (e.raiz.scale.x !== sx) e.raiz.scale.x = sx;
@@ -677,8 +688,8 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
       return m;
     };
     aplicar(palco.principal, porMaterial);
-    for (const e of palco.extras.values()) aplicar(e, e.modulo ? doSofa(e.slug) : materiais?.[e.slug]);
-  }, [porMaterial, materiais, escolhas, produtos, estado, versao]);
+    for (const e of palco.extras.values()) aplicar(e, e.modulo ? doSofa(e.slug) : e.slug === slugPrincipal ? porMaterial : materiais?.[e.slug]);
+  }, [porMaterial, materiais, escolhas, produtos, estado, versao, slugPrincipal]);
 
   const botao = (ativo = false) =>
     `inline-flex items-center gap-2 whitespace-nowrap rounded-full px-3 py-2 text-xs font-medium transition sm:px-4 ${
@@ -688,6 +699,8 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
   const unidade = unidades?.find((u) => u.uid === selecionada);
   const item = unidade ? produtos?.[unidade.slug] : undefined;
   const cheio = (unidades?.length ?? 0) >= MAX_UNIDADES;
+  // ver duas peças iguais lado a lado (ex.: par de poltronas); com sofá montado, o sofá da página sai da cena e não duplica
+  const podeDuplicar = !!comp && !!produtos?.[comp.principal.slug]?.glb && !(unidades ?? []).some((u) => comp.ehModulo(u.slug));
 
   return (
     <div className="relative h-full w-full overflow-hidden bg-[radial-gradient(ellipse_at_50%_35%,#ffffff_0%,#f3f3f3_55%,#e7e7e7_100%)]">
@@ -721,22 +734,16 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
                 {item.nome}
                 <span className="font-light text-pedra">
                   {" · "}
-                  {EIXOS.map((e) => (medidasExtras?.[item.slug]?.[e] != null ? cmDe(medidasExtras[item.slug]![e]!) : item.medidasCm[e])).join(" × ")} cm
+                  {(() => {
+                    const m = item.slug === slugPrincipal ? medidaPrincipal : medidasExtras?.[item.slug];
+                    return EIXOS.map((e) => (m?.[e] != null ? cmDe(m[e]!) : item.medidasCm[e])).join(" × ");
+                  })()} cm
                 </span>
               </p>
               <button onClick={() => comp.selecionar(null)} aria-label="Concluir ajuste" className="shrink-0 text-xs font-medium text-cobre">Pronto</button>
             </div>
+            <ControleGiro unidade={unidade} botao={botao} />
             <div className="mt-1.5 flex flex-wrap items-center gap-x-1 gap-y-1">
-              <label className="flex items-center gap-2 pr-1 text-xs text-grafite sm:pr-2">
-                Girar
-                <input
-                  type="range" min={0} max={345} step={15}
-                  value={unidade.pos?.giro ?? 0}
-                  disabled={!unidade.pos}
-                  onChange={(e) => unidade.pos && comp.posicionar(unidade.uid, { ...unidade.pos, giro: Number(e.target.value) })}
-                  className="w-14 accent-[#b5764f] sm:w-32"
-                />
-              </label>
               <button onClick={() => comp.duplicar(unidade.uid)} disabled={cheio || !unidade.pos} className={`${botao()} !px-2 !py-1.5 sm:!px-3 disabled:opacity-40`}>Duplicar</button>
               <button onClick={() => comp.abrirLista(unidade.slug)} className={`${botao()} !px-2 !py-1.5 sm:!px-3`}>Trocar</button>
               <button onClick={() => comp.remover(unidade.uid)} className={`${botao()} !px-2 !py-1.5 sm:!px-3`}>Remover</button>
@@ -767,6 +774,12 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
               <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden><path d="M2 5V2h3M9 2h3v3M12 9v3H9M5 12H2V9" /><circle cx="7" cy="7" r="1.5" /></svg>
               Centralizar
             </button>
+            {podeDuplicar && (
+              <button onClick={() => comp.duplicarPrincipal()} disabled={cheio} className={`${botao()} disabled:opacity-40`}>
+                <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden><rect x="1.5" y="4.5" width="8" height="8" rx="1.5" /><path d="M4.5 4.5V3a1.5 1.5 0 0 1 1.5-1.5h5A1.5 1.5 0 0 1 12.5 3v5a1.5 1.5 0 0 1-1.5 1.5H9.5" /></svg>
+                Duplicar
+              </button>
+            )}
             {comp?.loja && (
               <button onClick={() => comp.abrirLista()} disabled={cheio} className={`${botao()} disabled:opacity-40`}>
                 <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden><path d="M7 2v10M2 7h10" /></svg>
@@ -791,7 +804,40 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
   );
 }
 
-// Módulo selecionado: largura da tabela, braço do outro lado, girar de 90 em 90°, repetir e tirar.
+// Giro do item selecionado: arrastar a régua (de 1 em 1°), passos de 1° e 15° para os dois lados e 90° de uma vez.
+// No teclado, as setas na régua também giram de 1 em 1°.
+function ControleGiro({ unidade, botao }: { unidade: Unidade; botao: (ativo?: boolean) => string }) {
+  const comp = useComposicao()!;
+  const pos = unidade.pos;
+  const giro = pos?.giro ?? 0;
+  const girar = (g: number) => pos && comp.posicionar(unidade.uid, { ...pos, giro: ((Math.round(g) % 360) + 360) % 360 });
+  const passo = `${botao()} !px-2 !py-1 tabular-nums disabled:opacity-40`;
+  return (
+    <div className="mt-1.5 flex flex-wrap items-center gap-x-1 gap-y-1" role="group" aria-label="Girar">
+      <label className="flex items-center gap-2 pr-1 text-xs text-grafite">
+        Girar
+        <input
+          type="range" min={0} max={359} step={1}
+          value={giro}
+          disabled={!pos}
+          onChange={(e) => girar(Number(e.target.value))}
+          aria-valuetext={`${giro} graus`}
+          className="w-28 accent-[#b5764f] sm:w-40"
+        />
+        <span className="w-9 shrink-0 text-right tabular-nums text-tinta">{giro}°</span>
+      </label>
+      <div className="flex items-center gap-0.5">
+        <button onClick={() => girar(giro - 15)} disabled={!pos} aria-label="Girar 15 graus no sentido horário" className={passo}>−15°</button>
+        <button onClick={() => girar(giro - 1)} disabled={!pos} aria-label="Girar 1 grau no sentido horário" className={passo}>−1°</button>
+        <button onClick={() => girar(giro + 1)} disabled={!pos} aria-label="Girar 1 grau no sentido anti-horário" className={passo}>+1°</button>
+        <button onClick={() => girar(giro + 15)} disabled={!pos} aria-label="Girar 15 graus no sentido anti-horário" className={passo}>+15°</button>
+        <button onClick={() => girar(giro + 90)} disabled={!pos} aria-label="Girar 90 graus" className={passo}>90°</button>
+      </div>
+    </div>
+  );
+}
+
+// Módulo selecionado: largura da tabela, braço do outro lado, giro (livre ou de 90 em 90°), repetir e tirar.
 function BarraModulo({ item, unidade, cheio, botao }: {
   item: ProdutoTela; unidade: Unidade; cheio: boolean; botao: (ativo?: boolean) => string;
 }) {
@@ -831,15 +877,9 @@ function BarraModulo({ item, unidade, cheio, botao }: {
             })}
           </div>
         )}
+        <ControleGiro unidade={unidade} botao={botao} />
         <div className="mt-1.5 flex flex-wrap items-center gap-x-1 gap-y-1">
           <button onClick={() => comp.espelhar(unidade.uid)} aria-pressed={!!unidade.espelho} className={pequeno}>Espelhar</button>
-          <button
-            onClick={() => unidade.pos && comp.posicionar(unidade.uid, { ...unidade.pos, giro: (unidade.pos.giro + 90) % 360 })}
-            disabled={!unidade.pos}
-            className={pequeno}
-          >
-            Girar 90°
-          </button>
           <button onClick={() => comp.duplicar(unidade.uid)} disabled={cheio || !unidade.pos} className={pequeno}>Duplicar</button>
           <button onClick={() => comp.remover(unidade.uid)} className={pequeno}>Remover</button>
         </div>

@@ -29,6 +29,7 @@ type Ctx = {
   medidas: Record<string, OpcaoMedida | null>;                    // slug -> medida que o 3D mostra (null = a do modelo)
   abrirLista: (trocar?: string) => void;                          // trocar = slug que vai ser substituído
   duplicar: (uid: string) => void;
+  duplicarPrincipal: () => void;                                  // põe uma cópia do produto da página ao lado
   remover: (uid: string) => void;
   posicionar: (uid: string, pos: Posicao) => void;
   selecionar: (uid: string | null) => void;
@@ -48,13 +49,17 @@ let contador = 0;
 const SEM_MODULOS: ModuloTela[] = [];
 
 // Guarda os itens combinados (link de uma loja: a lista e cada item vêm do servidor da loja) e os módulos do sofá montado.
+// principal: o produto da página completo; a cópia dele (Duplicar) entra na cena como um item, com o mesmo modelo.
 export function Composicao({ loja, principal, modulos = SEM_MODULOS, children }: {
   loja?: string;
-  principal: { slug: string; nome: string; categoria: string | null };
+  principal: ProdutoTela;
   modulos?: ModuloTela[];
   children: ReactNode;
 }) {
-  const [produtos, setProdutos] = useState<Record<string, ProdutoTela>>(() => Object.fromEntries(modulos.map((m) => [m.slug, m])));
+  const [produtos, setProdutos] = useState<Record<string, ProdutoTela>>(() => ({
+    ...Object.fromEntries(modulos.map((m) => [m.slug, m])),
+    [principal.slug]: principal,
+  }));
   const [unidades, setUnidades] = useState<Unidade[]>([]);
   const [selecionada, setSelecionada] = useState<string | null>(null);
   const [ativo, setAtivo] = useState(principal.slug);
@@ -91,6 +96,7 @@ export function Composicao({ loja, principal, modulos = SEM_MODULOS, children }:
   // módulo não tem painel próprio: o acabamento é o do sofá
   const usados = useMemo(() => new Set(unidades.map((u) => u.slug)), [unidades]);
   const painel = usados.has(ativo) && !slugsModulos.has(ativo) ? ativo : principal.slug;
+  const ctxPrincipal = useMemo(() => ({ slug: principal.slug, nome: principal.nome, categoria: principal.categoria }), [principal]);
 
   const escolher = (p: ProdutoTela) => {
     setProdutos((x) => ({ ...x, [p.slug]: p }));
@@ -113,6 +119,13 @@ export function Composicao({ loja, principal, modulos = SEM_MODULOS, children }:
     setUnidades((x) => [...x, { uid: novo, slug: u.slug, pos: null, espelho: u.espelho, medida: u.medida }]);
     setSelecionada(novo);
   };
+  // a cópia segue o acabamento e a medida do painel do produto da página (não ganha aba própria)
+  const duplicarPrincipal = () => {
+    if (unidades.length >= MAX_UNIDADES) return;
+    const uid = `u${++contador}`;
+    setUnidades((x) => [...x, { uid, slug: principal.slug, pos: null }]);
+    setSelecionada(uid);
+  };
   const remover = (uid: string) => {
     setUnidades((u) => u.filter((x) => x.uid !== uid));
     setSelecionada((s) => (s === uid ? null : s));
@@ -120,14 +133,14 @@ export function Composicao({ loja, principal, modulos = SEM_MODULOS, children }:
 
   return (
     <Contexto.Provider
-      value={{ loja: loja ?? null, principal, modulos, ehModulo, adicionarModulo, espelhar, medirUnidade,
-        produtos, unidades, selecionada, ativo: painel, materiais, medidas, abrirLista, duplicar, remover, posicionar, selecionar, mostrar, publicar }}
+      value={{ loja: loja ?? null, principal: ctxPrincipal, modulos, ehModulo, adicionarModulo, espelhar, medirUnidade,
+        produtos, unidades, selecionada, ativo: painel, materiais, medidas, abrirLista, duplicar, duplicarPrincipal, remover, posicionar, selecionar, mostrar, publicar }}
     >
       {children}
       {loja && (
         <ListaItens
           loja={loja}
-          principal={principal}
+          principal={ctxPrincipal}
           aberta={lista.aberta}
           trocar={lista.trocar ? produtos[lista.trocar]?.nome : undefined}
           jaEstao={usados}
@@ -142,7 +155,7 @@ export function Composicao({ loja, principal, modulos = SEM_MODULOS, children }:
 // Painel lateral com uma aba por produto da cena; sem itens combinados, mostra só o produto da página.
 export function PainelComposicao({ children }: { children: ReactNode }) {
   const c = useComposicao();
-  const extras = c ? [...new Set(c.unidades.map((u) => u.slug))].filter((s) => !c.ehModulo(s)).map((s) => c.produtos[s]).filter(Boolean) : [];
+  const extras = c ? [...new Set(c.unidades.map((u) => u.slug))].filter((s) => !c.ehModulo(s) && s !== c.principal.slug).map((s) => c.produtos[s]).filter(Boolean) : [];
   if (!c) return <>{children}</>;
   const abas = [{ slug: c.principal.slug, nome: c.principal.nome }, ...extras];
   return (
@@ -218,6 +231,11 @@ export function FichaProduto({ produto: p }: { produto: ProdutoTela }) {
 
 const semAcento = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 
+// Filtro que junta as categorias sugeridas para o item aberto (ex.: sofá -> poltronas, mesas de centro e laterais, pufes).
+const SUGERIDOS = "__sugeridos";
+// a mesma peça vem com dois nomes no banco: um filtro só
+const rotulo = (c: string) => (c === "Pufe" ? "Puff" : c);
+
 // Gaveta "Combinar com": só as marcas da loja, com busca e filtro por marca e categoria.
 function ListaItens({ loja, principal, aberta, trocar, jaEstao, fechar, escolher }: {
   loja: string;
@@ -245,8 +263,8 @@ function ListaItens({ loja, principal, aberta, trocar, jaEstao, fechar, escolher
         if (!vivo) return;
         const outros = d.filter((i) => i.slug !== principal.slug);
         setItens(outros);
-        // começa na categoria que mais combina (ex.: mesa de jantar -> cadeiras), se a loja tiver
-        setCategoria(categoriasSugeridas(principal.categoria).find((c) => outros.some((i) => i.categoria === c)) ?? null);
+        // começa nas categorias que mais combinam (ex.: sofá -> poltronas e mesas), se a loja tiver alguma
+        setCategoria(categoriasSugeridas(principal.categoria).some((c) => outros.some((i) => i.categoria === c)) ? SUGERIDOS : null);
       })
       .catch(() => vivo && setErro("Não foi possível carregar a lista."));
     return () => { vivo = false; };
@@ -272,16 +290,26 @@ function ListaItens({ loja, principal, aberta, trocar, jaEstao, fechar, escolher
     const peso = (c: string) => (sugeridas.includes(c) ? sugeridas.indexOf(c) : 99);
     return [...total].sort(([a], [b]) => peso(a) - peso(b) || a.localeCompare(b, "pt-BR"));
   }, [daMarca, principal.categoria]);
+  const sugeridas = useMemo(() => categoriasSugeridas(principal.categoria), [principal.categoria]);
+  // atalhos: as categorias sugeridas que a loja (ou a marca filtrada) tem, na ordem da sugestão
+  const atalhos = useMemo(
+    () => [...new Set(sugeridas.filter((s) => categorias.some(([c]) => c === s)).map(rotulo))],
+    [sugeridas, categorias],
+  );
   // categoria marcada que não existe na marca filtrada não esconde a lista toda
-  const categoriaAtiva = categorias.some(([c]) => c === categoria) ? categoria : null;
+  const categoriaAtiva =
+    categoria === SUGERIDOS ? (atalhos.length ? SUGERIDOS : null) : categorias.some(([c]) => rotulo(c) === rotulo(categoria ?? "")) ? categoria : null;
   const visiveis = useMemo(() => {
     const termos = semAcento(busca).split(/\s+/).filter(Boolean);
-    return daMarca.filter((i) => {
-      // quem busca pelo nome procura na loja toda, não só na categoria marcada
-      if (termos.length) return termos.every((t) => semAcento(`${i.nome} ${i.categoria} ${i.marca}`).includes(t));
-      return !categoriaAtiva || i.categoria === categoriaAtiva;
-    });
-  }, [daMarca, categoriaAtiva, busca]);
+    // quem busca pelo nome procura na loja toda, não só na categoria marcada
+    if (termos.length) return daMarca.filter((i) => termos.every((t) => semAcento(`${i.nome} ${i.categoria} ${i.marca}`).includes(t)));
+    if (categoriaAtiva === SUGERIDOS) {
+      const ordem = (c: string) => atalhos.indexOf(rotulo(c));
+      return daMarca.filter((i) => ordem(i.categoria) >= 0).sort((a, b) => ordem(a.categoria) - ordem(b.categoria));
+    }
+    return daMarca.filter((i) => !categoriaAtiva || rotulo(i.categoria) === rotulo(categoriaAtiva));
+  }, [daMarca, categoriaAtiva, busca, atalhos]);
+  const totalSugeridos = daMarca.filter((i) => atalhos.includes(rotulo(i.categoria))).length;
 
   const abrir = async (slug: string) => {
     setAbrindo(slug);
@@ -349,6 +377,19 @@ function ListaItens({ loja, principal, aberta, trocar, jaEstao, fechar, escolher
               ))}
             </div>
           )}
+          {atalhos.length > 0 && (
+            <div className="mt-3 flex gap-1 overflow-x-auto [scrollbar-width:none]" role="group" aria-label="Categorias sugeridas">
+              <button className={`${chip(categoriaAtiva === SUGERIDOS)} disabled:opacity-40`} aria-pressed={categoriaAtiva === SUGERIDOS} disabled={!!busca.trim()} onClick={() => setCategoria(SUGERIDOS)}>
+                Sugeridos
+              </button>
+              {atalhos.map((a) => {
+                const ativo = categoriaAtiva !== SUGERIDOS && categoriaAtiva != null && rotulo(categoriaAtiva) === a;
+                return (
+                  <button key={a} className={`${chip(ativo)} disabled:opacity-40`} aria-pressed={ativo} disabled={!!busca.trim()} onClick={() => setCategoria(a)}>{a}</button>
+                );
+              })}
+            </div>
+          )}
           {categorias.length > 1 && (
             <select
               value={categoriaAtiva ?? ""}
@@ -358,6 +399,7 @@ function ListaItens({ loja, principal, aberta, trocar, jaEstao, fechar, escolher
               className="mt-3 w-full rounded-full border border-nevoa bg-white px-4 py-2.5 text-sm text-tinta outline-none focus:border-grafite/40 disabled:text-pedra"
             >
               <option value="">Todas as categorias · {daMarca.length}</option>
+              {atalhos.length > 0 && <option value={SUGERIDOS}>Sugeridos · {totalSugeridos}</option>}
               {categorias.map(([c, n]) => <option key={c} value={c}>{c} · {n}</option>)}
             </select>
           )}
