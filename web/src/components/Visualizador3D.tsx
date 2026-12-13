@@ -11,7 +11,7 @@ import { esticar } from "@/lib/esticar";
 import { EIXOS, cmDe, esticavel, indiceBase } from "@/lib/medidas";
 import type { ModuloTela, OpcaoMedida, ProdutoTela } from "@/lib/tipos";
 import { useConfigurador, type AcabamentoVisual } from "./Configurador";
-import { MAX_UNIDADES, useComposicao, type Unidade } from "./Composicao";
+import { MAX_UNIDADES, PRINCIPAL, useComposicao, type Unidade } from "./Composicao";
 import { EVENTO_3D_PRONTO } from "./TelaCarregamento";
 
 type Props = {
@@ -29,7 +29,7 @@ type Modelo = { raiz: THREE.Group; malhas: Map<string, Malha[]>; tam: THREE.Vect
 type Extra = Modelo & { uid: string; slug: string; aro: THREE.LineLoop; modulo: boolean };
 type Palco = {
   cena: THREE.Scene; camera: THREE.PerspectiveCamera; controles: OrbitControls; dom: HTMLElement;
-  principal: Modelo; extras: Map<string, Extra>; pedidos: Set<string>;
+  principal: Extra; extras: Map<string, Extra>; pedidos: Set<string>;
   caixa: () => THREE.Box3; ajustar: () => void; enquadrar: (manterDirecao?: boolean) => void;
   redimensionado: (escolha: OpcaoMedida | null) => void;
   recotar: () => void;
@@ -145,6 +145,17 @@ function caixaDe(m: Modelo) {
   m.raiz.updateMatrixWorld(true);
   return new THREE.Box3().setFromObject(m.raiz.children[0]);
 }
+// Caixa da peça sem a posição e o giro dela: as medidas do produto não mudam quando ele gira.
+function caixaPropria(m: Modelo) {
+  const p = m.raiz.position.clone(), giro = m.raiz.rotation.y;
+  m.raiz.position.set(0, 0, 0);
+  m.raiz.rotation.y = 0;
+  const b = caixaDe(m);
+  m.raiz.position.copy(p);
+  m.raiz.rotation.y = giro;
+  m.raiz.updateMatrixWorld(true);
+  return b;
+}
 function caixaDosModulos(extras: Iterable<Extra>) {
   const b = new THREE.Box3();
   for (const e of extras) if (e.modulo) b.union(caixaDe(e));
@@ -243,16 +254,17 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
       url,
       (gltf) => {
         if (!vivo) return;
-        const principal = montarModelo(gltf.scene);
+        const modelo = montarModelo(gltf.scene);
+        const principal: Extra = { ...modelo, aro: contorno(modelo.tam), uid: PRINCIPAL, slug: "", modulo: false };
+        principal.raiz.add(principal.aro);
         cena.add(principal.raiz);
         const extras = new Map<string, Extra>();
-        let box = new THREE.Box3().setFromObject(principal.raiz);
         const raio = principal.tam.length() / 2;
 
         // Caixa de tudo que está na cena (produto da página e itens combinados).
         const caixaTotal = () => {
           // com módulos na cena, o sofá da página fica escondido e não conta
-          const b = principal.raiz.visible ? box.clone() : new THREE.Box3();
+          const b = principal.raiz.visible ? caixaDe(principal) : new THREE.Box3();
           for (const e of extras.values()) b.union(new THREE.Box3().setFromObject(e.raiz));
           return b;
         };
@@ -310,7 +322,12 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
             r.position.copy(a.clone().add(b).multiplyScalar(0.5));
             g.add(r);
           };
-          const { min, max } = montado ? bm : box;
+          // as cotas do produto giram e andam junto com ele
+          if (!montado) {
+            g.position.copy(principal.raiz.position);
+            g.rotation.y = principal.raiz.rotation.y;
+          }
+          const { min, max } = montado ? bm : caixaPropria(principal);
           linha(new THREE.Vector3(min.x, 0, max.z + off), new THREE.Vector3(max.x, 0, max.z + off), fmt(ref.troca ? P : L));
           linha(new THREE.Vector3(max.x + off, 0, min.z), new THREE.Vector3(max.x + off, 0, max.z), fmt(ref.troca ? L : P));
           linha(new THREE.Vector3(max.x + off, 0, max.z + off), new THREE.Vector3(max.x + off, max.y, max.z + off), fmt(A));
@@ -339,7 +356,8 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
         enquadrar();
         // depois de esticar o produto da página: nova caixa, cotas, sombra e enquadramento
         const redimensionado = (escolha: OpcaoMedida | null) => {
-          box = new THREE.Box3().setFromObject(principal.raiz);
+          principal.aro.geometry.dispose();
+          principal.aro.geometry = pontosContorno(principal.tam);
           desenharCotas(escolha);
           ajustar();
           enquadrar(true);
@@ -360,6 +378,8 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
 
     // Arrastar um item combinado sobre o piso. O ouvinte fica na caixa, em captura, para rodar antes do giro da câmera.
     const raio3d = new THREE.Raycaster(), mouse = new THREE.Vector2(), ponto = new THREE.Vector3();
+    // toque no produto da página quando ele está sozinho: seleciona ao soltar; arrastar continua girando a câmera
+    let toque: { x: number; y: number } | null = null;
     let arraste: { extra: Extra; plano: THREE.Plane; folga: THREE.Vector3; moveu: boolean } | null = null;
     const apontar = (e: PointerEvent) => {
       const r = renderer.domElement.getBoundingClientRect();
@@ -368,19 +388,23 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
     };
     const descer = (e: PointerEvent) => {
       const palco = palcoRef.current, c = compRef.current;
-      if (!palco || !c || !palco.extras.size || !e.isPrimary || e.button !== 0) return;
+      if (!palco || !c || !e.isPrimary || e.button !== 0) return;
       apontar(e);
-      const lista = [...palco.extras.values()];
-      const alvo = raio3d.intersectObjects([...(palco.principal.raiz.visible ? [palco.principal.raiz] : []), ...lista.map((x) => x.raiz)], true)[0];
+      const lista = [...(palco.principal.raiz.visible ? [palco.principal] : []), ...palco.extras.values()];
+      const alvo = raio3d.intersectObjects(lista.map((x) => x.raiz), true)[0];
       if (!alvo) return;
       const extra = lista.find((x) => { let o: THREE.Object3D | null = alvo.object; while (o && o !== x.raiz) o = o.parent; return !!o; });
       if (!extra) return;
+      if (!palco.extras.size) {
+        toque = { x: e.clientX, y: e.clientY };
+        return;
+      }
       controles.enabled = false;
       // plano na altura do ponto tocado: o item acompanha o dedo sem pular
       const plano = new THREE.Plane(new THREE.Vector3(0, 1, 0), -alvo.point.y);
       arraste = { extra, plano, folga: extra.raiz.position.clone().sub(alvo.point).setY(0), moveu: false };
       c.selecionar(extra.uid);
-      c.mostrar(extra.slug);
+      c.mostrar(extra.uid === PRINCIPAL ? c.principal.slug : extra.slug);
     };
     const mover = (e: PointerEvent) => {
       if (!arraste || !e.isPrimary) return;
@@ -393,9 +417,15 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
         const extra = arraste.extra;
         encaixar(extra, [...(palcoRef.current?.extras.values() ?? [])].filter((x) => x !== extra && x.modulo));
       }
+      // as cotas são do produto da página: acompanham o arraste dele
+      if (arraste.extra.uid === PRINCIPAL) cotasRef.current?.position.copy(arraste.extra.raiz.position);
       arraste.moveu = true;
     };
-    const soltar = () => {
+    const soltar = (e: PointerEvent) => {
+      if (toque && e.isPrimary) {
+        if (e.type === "pointerup" && Math.hypot(e.clientX - toque.x, e.clientY - toque.y) < 6) compRef.current?.selecionar(PRINCIPAL);
+        toque = null;
+      }
       if (!arraste) return;
       controles.enabled = true;
       if (arraste.moveu) {
@@ -514,6 +544,17 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
     if (mudou) setVersao((v) => v + 1);
   }, [medidaPrincipal, medidasExtras, estado, versao, medidasMm, unidadesMedidas, slugPrincipal]);
 
+  // Posição e giro do produto da página.
+  const posPrincipal = comp?.posPrincipal;
+  useEffect(() => {
+    const palco = palcoRef.current;
+    if (estado !== "pronto" || !palco || !posPrincipal) return;
+    palco.principal.raiz.position.set(posPrincipal.x, 0, posPrincipal.z);
+    palco.principal.raiz.rotation.y = THREE.MathUtils.degToRad(posPrincipal.giro);
+    palco.ajustar();
+    palco.recotar();
+  }, [posPrincipal, estado]);
+
   // Modelos repetidos (ex.: seis cadeiras iguais) são baixados uma vez só; cada cópia divide geometria e texturas.
   const carregarGlb = useCallback((u: string) => {
     let p = glbRef.current.get(u);
@@ -579,6 +620,8 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
             { categoria: produto.categoria, x: m.tam.x, z: m.tam.z },
             [...palco.extras.values()].map(posicao),
             palco.caixa().max.x,
+            posicao(palco.principal),
+            atual.giro,
           ));
           m.raiz.position.set(pos.x, 0, pos.z);
           m.raiz.rotation.y = THREE.MathUtils.degToRad(pos.giro);
@@ -612,7 +655,9 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
 
   const selecionada = comp?.selecionada ?? null;
   useEffect(() => {
-    for (const e of palcoRef.current?.extras.values() ?? []) e.aro.visible = e.uid === selecionada;
+    const palco = palcoRef.current;
+    if (!palco) return;
+    for (const e of [palco.principal, ...palco.extras.values()]) e.aro.visible = e.uid === selecionada;
   }, [selecionada, versao, estado, unidades]);
 
   // Aplica os acabamentos escolhidos: troca o material das malhas de cada parte; sem escolha, volta ao original.
@@ -696,11 +741,14 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
       ativo ? "bg-grafite text-white" : "text-grafite hover:bg-nevoa"
     }`;
 
-  const unidade = unidades?.find((u) => u.uid === selecionada);
+  // com sofá montado, o sofá da página sai da cena: não gira nem duplica
+  const principalNaCena = !!comp && !!produtos?.[comp.principal.slug]?.glb && !(unidades ?? []).some((u) => comp.ehModulo(u.slug));
+  const ehPrincipal = principalNaCena && selecionada === PRINCIPAL;
+  const unidade: Unidade | undefined = ehPrincipal
+    ? { uid: PRINCIPAL, slug: comp.principal.slug, pos: comp.posPrincipal }
+    : unidades?.find((u) => u.uid === selecionada);
   const item = unidade ? produtos?.[unidade.slug] : undefined;
   const cheio = (unidades?.length ?? 0) >= MAX_UNIDADES;
-  // ver duas peças iguais lado a lado (ex.: par de poltronas); com sofá montado, o sofá da página sai da cena e não duplica
-  const podeDuplicar = !!comp && !!produtos?.[comp.principal.slug]?.glb && !(unidades ?? []).some((u) => comp.ehModulo(u.slug));
 
   return (
     <div className="relative h-full w-full overflow-hidden bg-[radial-gradient(ellipse_at_50%_35%,#ffffff_0%,#f3f3f3_55%,#e7e7e7_100%)]">
@@ -744,9 +792,13 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
             </div>
             <ControleGiro unidade={unidade} botao={botao} />
             <div className="mt-1.5 flex flex-wrap items-center gap-x-1 gap-y-1">
-              <button onClick={() => comp.duplicar(unidade.uid)} disabled={cheio || !unidade.pos} className={`${botao()} !px-2 !py-1.5 sm:!px-3 disabled:opacity-40`}>Duplicar</button>
-              <button onClick={() => comp.abrirLista(unidade.slug)} className={`${botao()} !px-2 !py-1.5 sm:!px-3`}>Trocar</button>
-              <button onClick={() => comp.remover(unidade.uid)} className={`${botao()} !px-2 !py-1.5 sm:!px-3`}>Remover</button>
+              <button onClick={() => (ehPrincipal ? comp.duplicarPrincipal() : comp.duplicar(unidade.uid))} disabled={cheio || !unidade.pos} className={`${botao()} !px-2 !py-1.5 sm:!px-3 disabled:opacity-40`}>Duplicar</button>
+              {!ehPrincipal && (
+                <>
+                  <button onClick={() => comp.abrirLista(unidade.slug)} className={`${botao()} !px-2 !py-1.5 sm:!px-3`}>Trocar</button>
+                  <button onClick={() => comp.remover(unidade.uid)} className={`${botao()} !px-2 !py-1.5 sm:!px-3`}>Remover</button>
+                </>
+              )}
             </div>
           </div>
         </div>
@@ -765,30 +817,36 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
 
       {estado === "pronto" && (
         <div className="absolute inset-x-0 bottom-4 flex justify-center px-3">
-          <div className="flex max-w-full gap-1 overflow-x-auto rounded-full bg-white/90 p-1 [scrollbar-width:none] shadow-[0_2px_16px_rgba(0,0,0,0.08)] backdrop-blur">
+          <div className="flex max-w-full overflow-x-auto max-sm:[&>button]:px-2.5 sm:gap-1 rounded-full bg-white/90 p-1 [scrollbar-width:none] shadow-[0_2px_16px_rgba(0,0,0,0.08)] backdrop-blur">
             <button onClick={() => setCotas((v) => !v)} aria-pressed={cotas} className={botao(cotas)}>
-              <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden><path d="M1 10h12M1 8v4M13 8v4M4 10V9M7 10V8.5M10 10V9" /></svg>
+              <svg className="hidden shrink-0 sm:block" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden><path d="M1 10h12M1 8v4M13 8v4M4 10V9M7 10V8.5M10 10V9" /></svg>
               Medidas
             </button>
             <button onClick={() => palcoRef.current?.enquadrar()} className={botao()}>
-              <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden><path d="M2 5V2h3M9 2h3v3M12 9v3H9M5 12H2V9" /><circle cx="7" cy="7" r="1.5" /></svg>
+              <svg className="hidden shrink-0 sm:block" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden><path d="M2 5V2h3M9 2h3v3M12 9v3H9M5 12H2V9" /><circle cx="7" cy="7" r="1.5" /></svg>
               Centralizar
             </button>
-            {podeDuplicar && (
+            {principalNaCena && (
+              <button onClick={() => comp.selecionar(ehPrincipal ? null : PRINCIPAL)} aria-pressed={ehPrincipal} className={botao(ehPrincipal)}>
+                <svg className="hidden shrink-0 sm:block" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden><path d="M11.5 7a4.5 4.5 0 1 1-1.3-3.2M11.5 2v2.5H9" /></svg>
+                Girar
+              </button>
+            )}
+            {principalNaCena && (
               <button onClick={() => comp.duplicarPrincipal()} disabled={cheio} className={`${botao()} disabled:opacity-40`}>
-                <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden><rect x="1.5" y="4.5" width="8" height="8" rx="1.5" /><path d="M4.5 4.5V3a1.5 1.5 0 0 1 1.5-1.5h5A1.5 1.5 0 0 1 12.5 3v5a1.5 1.5 0 0 1-1.5 1.5H9.5" /></svg>
+                <svg className="hidden shrink-0 sm:block" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden><rect x="1.5" y="4.5" width="8" height="8" rx="1.5" /><path d="M4.5 4.5V3a1.5 1.5 0 0 1 1.5-1.5h5A1.5 1.5 0 0 1 12.5 3v5a1.5 1.5 0 0 1-1.5 1.5H9.5" /></svg>
                 Duplicar
               </button>
             )}
             {comp?.loja && (
               <button onClick={() => comp.abrirLista()} disabled={cheio} className={`${botao()} disabled:opacity-40`}>
-                <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden><path d="M7 2v10M2 7h10" /></svg>
+                <svg className="hidden shrink-0 sm:block" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden><path d="M7 2v10M2 7h10" /></svg>
                 Combinar
               </button>
             )}
             {config && Object.keys(config.escolhas).length > 0 && (
               <button onClick={config.limpar} className={botao()}>
-                <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden><path d="M2.5 7a4.5 4.5 0 1 0 1.3-3.2M2.5 2v2.5H5" /></svg>
+                <svg className="hidden shrink-0 sm:block" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden><path d="M2.5 7a4.5 4.5 0 1 0 1.3-3.2M2.5 2v2.5H5" /></svg>
                 Original
               </button>
             )}
@@ -797,7 +855,7 @@ export default function Visualizador3D({ url, medidasMm }: Props) {
       )}
       {estado === "pronto" && !unidade && (
         <p className="pointer-events-none absolute left-5 top-5 hidden text-[10px] uppercase tracking-[0.2em] text-pedra sm:block">
-          {unidades?.length ? "Arraste um item para mover · o fundo para girar" : "Arraste para girar · role para aproximar"}
+          {unidades?.length ? "Arraste um item para mover · o fundo para girar" : "Toque na peça para ajustar · arraste para girar a vista"}
         </p>
       )}
     </div>

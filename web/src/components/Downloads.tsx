@@ -33,8 +33,8 @@ export default function Downloads({ nome, referencia, arquivos }: { nome: string
   const config = useConfigurador();
   const comp = useComposicao();
   const escolhas = config ? Object.values(config.escolhas) : [];
-  // itens combinados na cena entram na mesma gaveta, cada um com os seus arquivos
-  const extras = comp ? [...new Set(comp.unidades.map((u) => u.slug))].map((s) => comp.produtos[s]).filter(Boolean) : [];
+  // itens combinados na cena entram na mesma gaveta, cada um com os seus arquivos (a cópia do produto da página usa os dele)
+  const extras = comp ? [...new Set(comp.unidades.map((u) => u.slug))].filter((s) => s !== comp.principal.slug).map((s) => comp.produtos[s]).filter(Boolean) : [];
   const produtos = [{ slug: "principal", nome, arquivos }, ...extras];
   const escolhasExtras = extras.flatMap((p) => {
     const nomes = [...new Set(Object.values(comp?.materiais[p.slug] ?? {}).map((a) => a.nome))];

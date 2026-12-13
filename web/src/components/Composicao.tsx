@@ -9,7 +9,11 @@ import MontarSofa from "./MontarSofa";
 
 // Um item colocado na cena ao lado do produto da página. pos nula = o visualizador escolhe o lugar ao carregar o modelo.
 // Módulo de sofá: espelho = braço do outro lado; medida = largura da tabela escolhida para esta peça (null = a do modelo).
-export type Unidade = { uid: string; slug: string; pos: Posicao | null; espelho?: boolean; medida?: OpcaoMedida | null };
+// giro: o da peça de onde foi duplicada, usado enquanto pos é nula.
+export type Unidade = { uid: string; slug: string; pos: Posicao | null; giro?: number; espelho?: boolean; medida?: OpcaoMedida | null };
+
+// uid do próprio produto da página: também pode ser selecionado, girado e arrastado (não sai da cena nem entra em unidades)
+export const PRINCIPAL = "principal";
 
 export const MAX_UNIDADES = 16;
 
@@ -23,6 +27,7 @@ type Ctx = {
   medirUnidade: (uid: string, medida: OpcaoMedida | null) => void;
   produtos: Record<string, ProdutoTela>;                          // itens combinados, por slug
   unidades: Unidade[];
+  posPrincipal: Posicao;                                          // onde está o produto da página
   selecionada: string | null;                                     // uid da unidade marcada na cena
   ativo: string;                                                  // slug do produto aberto no painel
   materiais: Record<string, Record<string, AcabamentoVisual>>;    // slug -> material do GLB -> acabamento
@@ -61,6 +66,7 @@ export function Composicao({ loja, principal, modulos = SEM_MODULOS, children }:
     [principal.slug]: principal,
   }));
   const [unidades, setUnidades] = useState<Unidade[]>([]);
+  const [posPrincipal, setPosPrincipal] = useState<Posicao>({ x: 0, z: 0, giro: 0 });
   const [selecionada, setSelecionada] = useState<string | null>(null);
   const [ativo, setAtivo] = useState(principal.slug);
   const [materiais, setMateriais] = useState<Ctx["materiais"]>({});
@@ -68,7 +74,8 @@ export function Composicao({ loja, principal, modulos = SEM_MODULOS, children }:
   const [lista, setLista] = useState<{ aberta: boolean; trocar?: string }>({ aberta: false });
 
   const posicionar = useCallback((uid: string, pos: Posicao) => {
-    setUnidades((u) => u.map((x) => (x.uid === uid ? { ...x, pos } : x)));
+    if (uid === PRINCIPAL) setPosPrincipal(pos);
+    else setUnidades((u) => u.map((x) => (x.uid === uid ? { ...x, pos } : x)));
   }, []);
   const publicar = useCallback<Ctx["publicar"]>((slug, porMaterial, medida) => {
     setMateriais((m) => (m[slug] === porMaterial ? m : { ...m, [slug]: porMaterial }));
@@ -116,14 +123,14 @@ export function Composicao({ loja, principal, modulos = SEM_MODULOS, children }:
     const u = unidades.find((x) => x.uid === uid);
     if (!u || unidades.length >= MAX_UNIDADES) return;
     const novo = `u${++contador}`;
-    setUnidades((x) => [...x, { uid: novo, slug: u.slug, pos: null, espelho: u.espelho, medida: u.medida }]);
+    setUnidades((x) => [...x, { uid: novo, slug: u.slug, pos: null, giro: u.pos?.giro, espelho: u.espelho, medida: u.medida }]);
     setSelecionada(novo);
   };
   // a cópia segue o acabamento e a medida do painel do produto da página (não ganha aba própria)
   const duplicarPrincipal = () => {
     if (unidades.length >= MAX_UNIDADES) return;
     const uid = `u${++contador}`;
-    setUnidades((x) => [...x, { uid, slug: principal.slug, pos: null }]);
+    setUnidades((x) => [...x, { uid, slug: principal.slug, pos: null, giro: posPrincipal.giro }]);
     setSelecionada(uid);
   };
   const remover = (uid: string) => {
@@ -134,7 +141,7 @@ export function Composicao({ loja, principal, modulos = SEM_MODULOS, children }:
   return (
     <Contexto.Provider
       value={{ loja: loja ?? null, principal: ctxPrincipal, modulos, ehModulo, adicionarModulo, espelhar, medirUnidade,
-        produtos, unidades, selecionada, ativo: painel, materiais, medidas, abrirLista, duplicar, duplicarPrincipal, remover, posicionar, selecionar, mostrar, publicar }}
+        produtos, unidades, posPrincipal, selecionada, ativo: painel, materiais, medidas, abrirLista, duplicar, duplicarPrincipal, remover, posicionar, selecionar, mostrar, publicar }}
     >
       {children}
       {loja && (

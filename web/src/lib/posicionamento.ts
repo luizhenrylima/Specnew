@@ -34,14 +34,22 @@ function lugares(mesa: Item, cadeira: Item): Posicao[] {
   return temCabeceira ? [...lados, { x, z: 0, giro: 270 }, { x: -x, z: 0, giro: 90 }] : lados;
 }
 
-// direita: ponto mais à direita do que já está na cena.
-export function posicaoInicial(principal: Item, item: Item, ocupadas: Posicao[], direita: number): Posicao {
+// Lugar relativo ao produto da página -> lugar na cena, quando ele foi girado ou arrastado.
+function naCena(p: Posicao, base: Posicao): Posicao {
+  const a = (base.giro * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a);
+  return { x: base.x + p.x * c + p.z * s, z: base.z - p.x * s + p.z * c, giro: (p.giro + base.giro) % 360 };
+}
+
+// direita: ponto mais à direita do que já está na cena. base: onde está o produto da página. giro: o da peça duplicada.
+export function posicaoInicial(principal: Item, item: Item, ocupadas: Posicao[], direita: number, base: Posicao, giro = 0): Posicao {
   if (mesaDeSentar(principal.categoria) && assento(item.categoria)) {
-    const livre = lugares(principal, item).find((l) => !ocupadas.some((o) => Math.hypot(o.x - l.x, o.z - l.z) < 0.35));
+    const livre = lugares(principal, item).map((l) => naCena(l, base)).find((l) => !ocupadas.some((o) => Math.hypot(o.x - l.x, o.z - l.z) < 0.35));
     if (livre) return livre;
   }
   if (assento(principal.categoria) && mesaDeSentar(item.categoria) && !ocupadas.length) {
-    return { x: 0, z: principal.z / 2 + item.z / 2 - encaixe(principal.z, item.z), giro: 0 };
+    return naCena({ x: 0, z: principal.z / 2 + item.z / 2 - encaixe(principal.z, item.z), giro: 0 }, base);
   }
-  return { x: direita + 0.2 + item.x / 2, z: 0, giro: 0 };
+  const a = (giro * Math.PI) / 180;
+  const largura = Math.abs(Math.cos(a)) * item.x + Math.abs(Math.sin(a)) * item.z; // a que a peça ocupa já girada
+  return { x: direita + 0.2 + largura / 2, z: base.z, giro };
 }
