@@ -33,6 +33,9 @@ def srgb_linear(c):
 
 
 def criar_material(m, pasta):
+    # "SketchUV Texture" é a textura de teste de UV de um plugin do SketchUp (arco-íris): vira um cinza neutro
+    if "sketchuv" in m["nome"].lower():
+        m = {**m, "cor": [185, 182, 176], "textura": None}
     mat = bpy.data.materials.new(m["nome"][:60] or "material")
     mat.use_nodes = True
     b = mat.node_tree.nodes["Principled BSDF"]
